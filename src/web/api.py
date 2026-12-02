@@ -554,16 +554,20 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     if ds.get("rival_dataset"):
         fuentes.append(f"Dataset Rival: {ds['rival_dataset']}")
 
-    arbitro_estado = mi.get("arbitro_estado", "sin_confirmar")
-    arbitro_nombre = (
+    arbitro_obj = mi.get("arbitro") or {}
+    arbitro_estado = arbitro_obj.get("estado", mi.get("arbitro_estado", "sin_confirmar"))
+    arbitro_nombre = arbitro_obj.get("nombre") or (
         mi.get("arbitro_nombre")
         if arbitro_estado == "confirmado" and mi.get("arbitro_nombre")
         else "Árbitro sin confirmar"
     )
-    arbitro_fuente = mi.get("arbitro_fuente", "none")
+    arbitro_fuente = arbitro_obj.get("fuente_designacion", mi.get("arbitro_fuente", "none"))
 
     if arbitro_estado == "confirmado":
-        fuentes.append(f"Árbitro ({arbitro_fuente}): {arbitro_nombre}")
+        fuentes.append(
+            f"Árbitro ({arbitro_fuente} / {arbitro_obj.get('fuente_estadisticas', 'N/A')}): "
+            f"{arbitro_nombre} (factor {arbitro_obj.get('factor_tarjetas', 1.0)}x)"
+        )
 
     return {
         "event_id": mi.get("event_id"),
@@ -576,6 +580,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         "arbitro_estado": arbitro_estado,
         "arbitro_nombre": arbitro_nombre,
         "arbitro_fuente": arbitro_fuente,
+        "arbitro": arbitro_obj,
+        "match_info": {
+            "event_id": mi.get("event_id"),
+            "competicion": mi.get("competicion", "LaLiga"),
+            "status": mi.get("status", "upcoming"),
+            "arbitro": arbitro_obj,
+        },
         "arbitro_media_tarjetas": None,
         "barca": {
             "id": "Barcelona",

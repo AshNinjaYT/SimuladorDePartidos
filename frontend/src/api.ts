@@ -45,6 +45,36 @@ export type ScheduleData = {
   played: ScheduleMatch[]
   by_competition: Record<string, { slug: string; name: string; logo: string; upcoming: ScheduleMatch[]; played: ScheduleMatch[] }>
 }
+export type RefereeProfile = {
+  estado: 'confirmado' | 'sin_confirmar'
+  nombre: string
+  fuente_designacion: string
+  fuente_estadisticas: string
+  comite: string | null
+  foto_url: string | null
+  perfil: string
+  partidos_muestra: number
+  amarillas_por_partido: number | null
+  rojas_por_partido: number | null
+  tarjetas_totales_por_partido: number | null
+  tarjetas_media_liga: number
+  faltas_por_partido: number | null
+  faltas_media_liga: number
+  penaltis_por_partido: number | null
+  factor_tarjetas: number
+  factor_faltas: number
+  impacto_tarjetas_pct: number
+  delta_tarjetas_partido: number
+  explicacion_impacto: string
+  balance_barca: {
+    partidos: number
+    ganados: number
+    empatados: number
+    perdidos: number
+    amarillas_barca?: number
+    amarillas_rival?: number
+  } | null
+}
 export type Simulation = {
   event_id: string | null
   competition_name: string
@@ -55,7 +85,7 @@ export type Simulation = {
   match_date: string | null
   barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus
   arbitro_estado: 'confirmado' | 'sin_confirmar'
-  arbitro_nombre: string; arbitro_media_tarjetas: number | null; factor_arbitro: number | null
+  arbitro_nombre: string; arbitro: RefereeProfile | null; factor_arbitro: number | null
   xg: { local: number | null; visitante: number | null }
   probabilidades: { local: number | null; empate: number | null; visitante: number | null }
   simulaciones: number | null; tiempo_ejecucion: number | null; fuentes: string[]
@@ -118,8 +148,8 @@ export function parseSimulation(value: unknown): Simulation {
     match_date: text(s.match_date) || null,
     barca, rival, barca_local: s.barca_local, alineacion_estado: status(s.alineacion_estado),
     arbitro_estado: s.arbitro_estado === 'confirmado' ? 'confirmado' : 'sin_confirmar',
-    arbitro_nombre: text(s.arbitro_nombre) || 'Sin confirmar',
-    arbitro_media_tarjetas: number(s.arbitro_media_tarjetas),
+    arbitro_nombre: text(s.arbitro_nombre) || 'Árbitro sin confirmar',
+    arbitro: s.arbitro && typeof s.arbitro === 'object' ? (s.arbitro as RefereeProfile) : null,
     factor_arbitro: number(s.factor_arbitro),
     xg: { local: number(xg.local), visitante: number(xg.visitante) },
     probabilidades: { local: probability(probabilities.local), empate: probability(probabilities.empate), visitante: probability(probabilities.visitante) },

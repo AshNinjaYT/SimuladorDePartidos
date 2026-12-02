@@ -96,6 +96,12 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
     for player in barca_titulares:
         assert "Pedri" not in player["nombre"]
 
+    # Check match_info.arbitro is returned automatically even without factor_arbitro in payload
+    assert "arbitro" in data
+    assert "arbitro" in data["match_info"]
+    assert data["match_info"]["arbitro"]["estado"] in ("confirmado", "sin_confirmar")
+    assert 0.78 <= data["match_info"]["arbitro"]["factor_tarjetas"] <= 1.28
+
     # Check circular statistics categories
     for cat in ("Goles y Partido", "Córners", "Tiros y Tarjetas", "Marcadores Exactos"):
         items = data["estadisticas"][cat]
@@ -120,6 +126,38 @@ def test_match_context_referee_and_confirmed_vs_probable() -> None:
     )
     assert estado2 == "confirmado"
     assert nombre2 == "Jesus Gil Manzano"
+
+
+def test_referee_bayesian_shrinkage_factors() -> None:
+    from src.scrapers.referee_stats import compute_bayesian_referee_factors
+
+    # Strict referee (6.5 cards/match vs 4.5 league avg, n=12) -> > 1.0
+    fc_strict, _, prof_strict = compute_bayesian_referee_factors(
+        tarjetas_por_partido=6.5,
+        n_matches=12,
+        tarjetas_media_liga=4.5,
+    )
+    assert fc_strict > 1.08
+    assert prof_strict == "Tarjetero / Estricto"
+
+    # Permissive referee (3.0 cards/match vs 4.6 league avg, n=14) -> < 1.0
+    fc_lenient, _, prof_lenient = compute_bayesian_referee_factors(
+        tarjetas_por_partido=3.0,
+        n_matches=14,
+        tarjetas_media_liga=4.6,
+    )
+    assert fc_lenient < 0.92
+    assert prof_lenient == "Permisivo"
+
+    # Unconfirmed / 0 matches -> exactly 1.0
+    fc_none, ff_none, prof_none = compute_bayesian_referee_factors(
+        tarjetas_por_partido=None,
+        n_matches=0,
+        tarjetas_media_liga=4.6,
+    )
+    assert fc_none == 1.0
+    assert ff_none == 1.0
+    assert prof_none == "Sin datos"
 
 
 def test_media_resolver_and_image_proxy(tmp_path: Path) -> None:

@@ -93,6 +93,7 @@ def estimate_match_expectations(
     xi: float | None = None,
     min_matches_shrinkage: int | None = None,
     referee_factor: float = 1.0,
+    referee_fouls_factor: float = 1.0,
     rho: float = config.DEFAULT_DIXON_COLES_RHO,
 ) -> MatchExpectations:
     """Estimate expected goals (FT/1H/2H), corners, shots, fouls, and cards for Home vs Away."""
@@ -283,8 +284,12 @@ def estimate_match_expectations(
     sot_home = float(np.clip((h["sot_for"] * a["sot_ag"]) / max(1.0, lg_home_sot), 1.5, 12.0))
     sot_away = float(np.clip((a["sot_for"] * h["sot_ag"]) / max(1.0, lg_away_sot), 1.0, 10.0))
 
-    fouls_home = float(np.clip((h["fouls_for"] * a["fouls_ag"]) / max(3.0, lg_home_fouls), 5.0, 22.0))
-    fouls_away = float(np.clip((a["fouls_for"] * h["fouls_ag"]) / max(3.0, lg_away_fouls), 5.0, 22.0))
+    fouls_home = float(
+        np.clip(((h["fouls_for"] * a["fouls_ag"]) / max(3.0, lg_home_fouls)) * referee_fouls_factor, 5.0, 22.0)
+    )
+    fouls_away = float(
+        np.clip(((a["fouls_for"] * h["fouls_ag"]) / max(3.0, lg_away_fouls)) * referee_fouls_factor, 5.0, 22.0)
+    )
 
     cards_home = float(
         np.clip(((h["cards_for"] * a["cards_ag"]) / max(0.5, lg_home_cards)) * referee_factor, 0.5, 6.0)

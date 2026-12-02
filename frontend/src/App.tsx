@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { parseMeta, parseSchedule, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type Player, type ScheduleData, type ScheduleMatch, type Simulation, type Team } from './api'
+import { RefereeModal } from './components/RefereeModal'
 
 function formatMadridDate(iso: string) {
   if (!iso) return '—'
@@ -121,8 +122,7 @@ export default function App() {
   const [data, setData] = useState<Simulation | null>(null)
   const [opponent, setOpponent] = useState('')
   const [venue, setVenue] = useState('local')
-  const [refereeMode, setRefereeMode] = useState('auto')
-  const [referee, setReferee] = useState('1')
+  const [refModalOpen, setRefModalOpen] = useState(false)
   const [iterations, setIterations] = useState('100000')
   const [loading, setLoading] = useState(false)
   const [connecting, setConnecting] = useState(true)
@@ -203,7 +203,6 @@ export default function App() {
         rival_id: rId,
         barca_local: opts?.isLocal ?? (venue === 'local'),
         simulaciones: Number(iterations),
-        factor_arbitro: refereeMode === 'auto' ? null : Number(referee),
         bajas_manuales: manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
         event_id: opts?.eventId !== undefined ? opts.eventId : activeEventId,
         competition_slug: opts?.compSlug ?? activeCompSlug,
@@ -407,7 +406,6 @@ export default function App() {
         <div className="controls card">
           <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
           <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setActiveEventId(null); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
-          <div className="referee-control"><label className="control-label" htmlFor="referee-mode">Factor Árbitro <strong>{refereeMode === 'auto' ? fmt(data?.factor_arbitro, 2) : Number(referee).toFixed(2)}</strong></label><div className="referee-input"><select id="referee-mode" disabled={loading} value={refereeMode} onChange={e => { changeSettings(); setRefereeMode(e.target.value) }}><option value="auto">Automático</option><option value="manual">Manual</option></select><input aria-label="Ajuste manual del árbitro" disabled={refereeMode === 'auto' || loading} type="range" min=".5" max="1.5" step=".05" value={referee} onChange={e => { changeSettings(); setReferee(e.target.value) }} /></div></div>
           <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => { changeSettings(); setIterations(e.target.value) }}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
           <div className="control-actions"><button className="button secondary" disabled={loading || connecting} onClick={() => { generation.current++; setData(null); setReload(r => r + 1) }}><Icon name="refresh" />Actualizar</button><button className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
         </div>
@@ -416,7 +414,7 @@ export default function App() {
           <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
           <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
           <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
-          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span className={`ref-chip ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`}><i />{data?.arbitro_estado === 'confirmado' ? `Árbitro: ${data.arbitro_nombre}` : 'Árbitro sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
+          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><button type="button" className={`ref-chip-btn ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`} disabled={!data?.arbitro} onClick={() => setRefModalOpen(true)}><i />{data?.arbitro_estado === 'confirmado' && data.arbitro ? `Árbitro: ${data.arbitro.nombre} · ${data.arbitro.perfil} (${data.arbitro.impacto_tarjetas_pct >= 0 ? '+' : ''}${data.arbitro.impacto_tarjetas_pct.toFixed(1)}% tarj.)` : 'Árbitro: Sin confirmar · Impacto neutro (0%)'}<Icon name="info" size={12} /></button><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
         </div>
       </section>
 
@@ -447,6 +445,7 @@ export default function App() {
         </div><div className="stats-footnote"><span><Icon name="info" size={13} />Datos de la API. Una probabilidad no garantiza un resultado.</span><span><i className={data ? 'green' : ''} />{data ? 'Respuesta recibida' : 'Sin resultados cargados'}</span></div>
       </section>
     </main><footer className="site-footer"><span className="footer-brand">barça<span>predict</span></span><span>El fútbol es impredecible. Entenderlo, no tanto.</span><span>Analítica independiente</span></footer>
+    {refModalOpen && data?.arbitro && <RefereeModal referee={data.arbitro} onClose={() => setRefModalOpen(false)} />}
     {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}<button aria-label="Cerrar notificación" onClick={() => setToast('')}><Icon name="close" size={13} /></button></div>}
   </div>
 }

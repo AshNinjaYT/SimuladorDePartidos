@@ -31,6 +31,7 @@ from src.scrapers.player_stats import (
     PlayerStatsClient,
     describe_player_source,
 )
+from src.scrapers.referee_stats import RefereeStatsClient
 from src.simulation.monte_carlo import simulate_match_vectorized
 from src.simulation.player_sim import simulate_team_players_vectorized
 
@@ -147,11 +148,23 @@ def simular_partido(
         if not pd.isna(parsed_dt):
             ref_date = parsed_dt.tz_localize(None) if parsed_dt.tzinfo else parsed_dt
 
+    ref_client = RefereeStatsClient(cache=cache)
+    referee_profile = ref_client.get_referee_profile(
+        arbitro_estado=match_ctx.arbitro_estado,
+        arbitro_nombre=match_ctx.arbitro_nombre,
+        arbitro_fuente=match_ctx.arbitro_fuente,
+        competition_slug=competition_slug,
+        matches_df=matches_df,
+        force_refresh=force_refresh,
+    )
+
     referee_factor = (
-        match_ctx.factor_arbitro_auto
+        referee_profile.factor_tarjetas
         if arbitro is None
         else _resolve_referee_factor(arbitro)
     )
+    referee_fouls_factor = referee_profile.factor_faltas if arbitro is None else 1.0
+
     expectations = estimate_match_expectations(
         matches_df=matches_df,
         home_team=home_team,
@@ -159,6 +172,7 @@ def simular_partido(
         current_season=temporada,
         ref_date=ref_date,
         referee_factor=referee_factor,
+        referee_fouls_factor=referee_fouls_factor,
     )
     dispersions = estimate_league_dispersions(matches_df)
 
@@ -243,6 +257,7 @@ def simular_partido(
         "arbitro_estado": match_ctx.arbitro_estado,
         "arbitro_nombre": match_ctx.arbitro_nombre,
         "arbitro_fuente": match_ctx.arbitro_fuente,
+        "arbitro": referee_profile.to_dict(),
         "factor_arbitro_usado": referee_factor,
         "alineacion_estado": match_ctx.alineacion_estado,
         "barca_logo": match_ctx.barca_lineup.logo_url,
