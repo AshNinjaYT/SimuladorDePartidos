@@ -89,16 +89,59 @@ function MetricView({ metric, title, mini = false, children }: { metric?: Metric
 function Empty({ title, text, icon = 'info' }: { title: string; text?: string; icon?: IconName }) {
   return <div className="empty-state"><Icon name={icon} size={23} /><strong>{title}</strong>{text && <p>{text}</p>}</div>
 }
-function positions(team: Team) {
+const Y_HOME_4 = [6, 18.5, 31.5, 44]
+const Y_HOME_5 = [5.5, 15.5, 25.5, 35.5, 45]
+const Y_AWAY_4 = [94, 81.5, 68.5, 56]
+const Y_AWAY_5 = [94.5, 84.5, 74.5, 64.5, 55]
+const X_SLOTS: Record<number, number[]> = {
+  1: [50],
+  2: [32, 68],
+  3: [18, 50, 82],
+  4: [13, 37.5, 62.5, 87],
+}
+
+function positions(team: Team, isAway: boolean, both: boolean) {
   const hasTactical = team.titulares.some(p => p.line_index != null && p.slot_ratio != null)
   if (hasTactical) {
-    const maxLine = Math.max(...team.titulares.map(p => p.line_index ?? 0), 3)
-    return team.titulares.map(player => ({
-      player,
-      depth: maxLine === 0 ? 0 : (player.line_index ?? 0) / maxLine,
-      width: player.slot_ratio ?? 0.5,
-    }))
+    const uniqueLines = Array.from(new Set(team.titulares.map(p => p.line_index ?? 0))).sort((a, b) => a - b)
+    const numLines = uniqueLines.length
+    const byLine = new Map<number, Player[]>()
+    for (const p of team.titulares) {
+      const li = p.line_index ?? 0
+      const arr = byLine.get(li) || []
+      arr.push(p)
+      byLine.set(li, arr)
+    }
+    for (const arr of byLine.values()) {
+      arr.sort((a, b) => (a.slot_ratio ?? 0.5) - (b.slot_ratio ?? 0.5))
+    }
+
+    return team.titulares.map(player => {
+      const li = player.line_index ?? 0
+      const linePos = Math.max(0, uniqueLines.indexOf(li))
+      const peers = byLine.get(li) || [player]
+      const colIdx = Math.max(0, peers.indexOf(player))
+      const count = peers.length
+      const preset = X_SLOTS[count]
+      const baseX = preset ? preset[colIdx] : (count <= 1 ? 50 : 13 + (colIdx * 74) / (count - 1))
+      const x = isAway ? 100 - baseX : baseX
+
+      let y: number
+      if (!both) {
+        y = numLines <= 1 ? 50 : 10 + (linePos / (numLines - 1)) * 78
+      } else if (isAway) {
+        if (numLines === 4) y = Y_AWAY_4[linePos]
+        else if (numLines === 5) y = Y_AWAY_5[linePos]
+        else y = numLines <= 1 ? 94 : 94.5 - (linePos / (numLines - 1)) * 39.5
+      } else {
+        if (numLines === 4) y = Y_HOME_4[linePos]
+        else if (numLines === 5) y = Y_HOME_5[linePos]
+        else y = numLines <= 1 ? 6 : 5.5 + (linePos / (numLines - 1)) * 39.5
+      }
+      return { player, x, y }
+    })
   }
+
   const formation = team.formacion.split('-').map(Number)
   const valid = formation.length >= 2 && formation.every(n => Number.isInteger(n) && n > 0) && formation.reduce((a, b) => a + b, 0) === 10
   const rows = valid ? [1, ...formation] : null
@@ -107,21 +150,26 @@ function positions(team: Team) {
       let preceding = 0
       for (let row = 0; row < rows.length; row++) {
         if (index < preceding + rows[row]) {
-          return {
-            player,
-            depth: rows.length <= 1 ? 0 : row / (rows.length - 1),
-            width: rows[row] === 1 ? 0.5 : (index - preceding) / (rows[row] - 1),
-          }
+          const count = rows[row]
+          const colIdx = index - preceding
+          const preset = X_SLOTS[count]
+          const baseX = preset ? preset[colIdx] : (count === 1 ? 50 : 13 + (colIdx * 74) / (count - 1))
+          const x = isAway ? 100 - baseX : baseX
+          const numLines = rows.length
+          let y: number
+          if (!both) y = 10 + (row / (numLines - 1)) * 78
+          else if (isAway) y = numLines === 4 ? Y_AWAY_4[row] : numLines === 5 ? Y_AWAY_5[row] : 94.5 - (row / (numLines - 1)) * 39.5
+          else y = numLines === 4 ? Y_HOME_4[row] : numLines === 5 ? Y_HOME_5[row] : 5.5 + (row / (numLines - 1)) * 39.5
+          return { player, x, y }
         }
         preceding += rows[row]
       }
     }
     const row = Math.floor(index / 4), count = Math.min(4, team.titulares.length - row * 4)
-    return {
-      player,
-      depth: row / 3,
-      width: count === 1 ? 0.5 : (index % 4) / (count - 1),
-    }
+    const baseX = count === 1 ? 50 : 13 + ((index % 4) * 74) / (count - 1)
+    const x = isAway ? 100 - baseX : baseX
+    const y = both ? (isAway ? 94 - row * 12 : 6 + row * 12) : 10 + row * 24
+    return { player, x, y }
   })
 }
 const BAJA_PRIORITY: Record<string, number> = { sancionado: 0, lesionado: 1, duda: 2 }
@@ -444,65 +492,53 @@ export default function App() {
           <div className="formation-header">{teamList.length ? teamList.map(team => <div key={team.id}><span>{team.nombre} <b>{team.formacion || 'Sin formación'}</b></span><Status state={team.alineacion_estado} /></div>) : <div><span>Local <b>vs</b> Visitante</span><span>Formaciones pendientes</span></div>}</div>
           <div className={`pitch ${pitchFilter !== 'Ambos XI' ? 'single-team' : ''}`}><div className="pitch-markings"><div className="pitch-outline" /><div className="halfway" /><div className="center-circle" /><div className="center-dot" /><div className="penalty-area top" /><div className="penalty-area bottom" /><div className="goal-area top" /><div className="goal-area bottom" /><div className="penalty-arc top" /><div className="penalty-arc bottom" /></div>
             {!data && <div className="pitch-empty"><span className="pitch-empty-icon"><Icon name="pitch" size={28} /></span><h3>El partido empieza con los datos.</h3><p>Conecta el servidor y ejecuta una simulación para ver los dos equipos sobre el campo.</p><span>LOCAL <i /> VISITANTE</span></div>}
-            {teamList.map((team, teamIndex) => <div key={team.id}>{positions(team).map(({ player, depth, width }) => {
+            {teamList.map((team, teamIndex) => {
               const both = pitchFilter === 'Ambos XI'
               const isAway = both && teamIndex === 1
-              const hx = both ? (isAway ? 94 - depth * 39 : 6 + depth * 39) : (10 + depth * 80)
-              const hy = 12 + (isAway ? 1 - width : width) * 76
-              const vx = 12 + (isAway ? 1 - width : width) * 76
-              const vy = both ? (isAway ? 93 - depth * 38 : 7 + depth * 38) : (10 + depth * 80)
-              const goal = player.mercados[markets[0]]?.probabilidad
-              const key = playerKey(team, player)
-              const nodeStyle = {
-                '--hx': `${hx.toFixed(2)}%`,
-                '--hy': `${hy.toFixed(2)}%`,
-                '--vx': `${vx.toFixed(2)}%`,
-                '--vy': `${vy.toFixed(2)}%`,
-              } as React.CSSProperties
-              return <button key={key} className={`player-node ${selected === key ? 'selected' : ''} ${manual.some(m => playerKey(m.team, m.player) === key) ? 'excluded' : ''}`} style={nodeStyle} onClick={() => setSelected(key)} aria-label={`Ver ${player.nombre}, ${team.nombre}`} aria-pressed={selected === key}><span className="player-avatar"><Portrait player={player} />{player.jersey && <span className="jersey-badge">{player.jersey}</span>}<span className={`goal-badge ${goal != null && goal >= 70 ? 'high' : goal != null && goal >= 45 ? 'medium' : ''}`}>{fmt(goal, 0)}{goal != null && '%'}</span></span><span className="player-name">{player.nombre_corto}</span><span className="player-target">TaP {fmt(player.mercados[markets[2]]?.probabilidad, 0)}{player.mercados[markets[2]]?.probabilidad != null && '%'}</span></button>
-            })}{!team.titulares.length && <span className={`team-unavailable team-unavailable-${teamIndex}`}>{team.nombre}: titulares no disponibles</span>}</div>)}
+              return <div key={team.id}>{positions(team, isAway, both).map(({ player, x, y }) => {
+                const goal = player.mercados[markets[0]]?.probabilidad
+                const key = playerKey(team, player)
+                return <button key={key} className={`player-node ${selected === key ? 'selected' : ''} ${manual.some(m => playerKey(m.team, m.player) === key) ? 'excluded' : ''}`} style={{ left: `${x.toFixed(2)}%`, top: `${y.toFixed(2)}%` }} onClick={() => setSelected(key)} aria-label={`Ver ${player.nombre}, ${team.nombre}`} aria-pressed={selected === key}><span className="player-avatar"><Portrait player={player} />{player.jersey && <span className="jersey-badge">{player.jersey}</span>}<span className={`goal-badge ${goal != null && goal >= 70 ? 'high' : goal != null && goal >= 45 ? 'medium' : ''}`}>{fmt(goal, 0)}{goal != null && '%'}</span></span><span className="player-name">{player.nombre_corto}</span><span className="player-target">TaP {fmt(player.mercados[markets[2]]?.probabilidad, 0)}{player.mercados[markets[2]]?.probabilidad != null && '%'}</span></button>
+              })}{!team.titulares.length && <span className={`team-unavailable team-unavailable-${teamIndex}`}>{team.nombre}: titulares no disponibles</span>}</div>
+            })}
           </div><div className="pitch-footer"><span><i /> Probabilidad de gol</span><span>TaP: tiros a puerta</span><span>Selecciona cualquier jugador</span></div>
         </div>
-        <div className="detail-grid">
-          <div className="detail-left">
-            <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}</> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
-              <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
-            </div>
-            <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => setBench(value)}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => <button className={`substitute ${selected === playerKey(benchTeam, player) ? 'active' : ''}`} key={player.id} onClick={() => setSelected(playerKey(benchTeam, player))}><Portrait player={player} /><span className="substitute-info"><strong>{player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span><span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span><span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span></button>) : <Empty title="Sin suplentes disponibles" text="El banquillo aparecerá con la respuesta de la API." />}</div></div>
+        <div className="detail-column">
+          <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}</> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
+            <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
           </div>
-          <div className="detail-right">
-            <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas por club</h3>{data ? <div className="bajas-clubs">{[data.barca, data.rival].map(t => {
-              const sorted = [...t.bajas].sort((a, b) => (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9) - (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9))
-              return (
-                <div key={t.id} className="bajas-club-block">
-                  <div className="bajas-club-header">
-                    <Logo team={t} />
-                    <span>{t.nombre}</span>
-                    <small>{sorted.length}</small>
-                  </div>
-                  {sorted.length ? (
-                    <div className="bajas-list">
-                      {sorted.map(b => {
-                        const st = (b.estado || 'lesionado').toLowerCase()
-                        const stLbl = st === 'sancionado' ? 'Sancionado' : st === 'duda' ? 'Duda' : 'Lesionado'
-                        return (
-                          <div key={`${t.id}:${b.id}`} className="baja-row" title={b.motivo || 'Motivo no informado'}>
-                            <div className="baja-player">
-                              <strong>{b.nombre}</strong>
-                              <span className="baja-reason">{b.motivo || 'Motivo no informado'}</span>
-                            </div>
-                            <em className={`baja-badge ${st}`}>{stLbl}</em>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <p className="muted">Sin bajas detectadas.</p>
-                  )}
+          <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas por club</h3>{data ? <div className="bajas-clubs">{[data.barca, data.rival].map(t => {
+            const sorted = [...t.bajas].sort((a, b) => (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9) - (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9))
+            return (
+              <div key={t.id} className="bajas-club-block">
+                <div className="bajas-club-header">
+                  <Logo team={t} />
+                  <span>{t.nombre}</span>
+                  <small>{sorted.length}</small>
                 </div>
-              )
-            })}</div> : <p className="muted">Pendiente de información del servidor.</p>}<h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
-          </div>
+                {sorted.length ? (
+                  <div className="bajas-list">
+                    {sorted.map(b => {
+                      const st = (b.estado || 'lesionado').toLowerCase()
+                      const stLbl = st === 'sancionado' ? 'Sancionado' : st === 'duda' ? 'Duda' : 'Lesionado'
+                      return (
+                        <div key={`${t.id}:${b.id}`} className="baja-row" title={b.motivo || 'Motivo no informado'}>
+                          <div className="baja-player">
+                            <strong>{b.nombre}</strong>
+                            <span className="baja-reason">{b.motivo || 'Motivo no informado'}</span>
+                          </div>
+                          <em className={`baja-badge ${st}`}>{stLbl}</em>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="muted">Sin bajas detectadas.</p>
+                )}
+              </div>
+            )
+          })}</div> : <p className="muted">Pendiente de información del servidor.</p>}<h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
+          <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => setBench(value)}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => <button className={`substitute ${selected === playerKey(benchTeam, player) ? 'active' : ''}`} key={player.id} onClick={() => setSelected(playerKey(benchTeam, player))}><Portrait player={player} /><span className="substitute-info"><strong>{player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span><span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span><span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span></button>) : <Empty title="Sin suplentes disponibles" text="El banquillo aparecerá con la respuesta de la API." />}</div></div>
         </div>
       </section>
       <section className="statistics-section"><div className="statistics-heading"><div><span className="eyebrow">EXPLORA LOS ESCENARIOS</span><h2>Cada probabilidad, en perspectiva.</h2></div><div className="probability-legend"><span><i className="green" />≥ 70%</span><span><i className="amber" />45–69.9%</span><span><i className="red" />&lt; 45%</span></div></div><div className="tabs" role="tablist" aria-label="Categorías de estadísticas">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
