@@ -16,9 +16,9 @@ from src.scrapers.player_stats import PlayerStats, PlayerStatsClient, _parse_exc
 
 logger = logging.getLogger(__name__)
 
-ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard"
-ESPN_SCHEDULE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams/{team_id}/schedule"
-ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/summary?event={event_id}"
+ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/scoreboard"
+ESPN_SCHEDULE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/teams/{team_id}/schedule"
+ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}"
 
 BARCELONA_ESPN_ID = "83"
 
@@ -44,6 +44,10 @@ class MatchContext:
     event_id: str | None
     fecha: str | None
     competicion: str
+    competition_slug: str
+    match_status: str  # "played" | "live" | "upcoming"
+    real_home_score: int | None
+    real_away_score: int | None
     arbitro_estado: str  # "confirmado" | "sin_confirmar"
     arbitro_nombre: str
     factor_arbitro_auto: float
@@ -185,6 +189,7 @@ class MatchContextClient:
         self,
         rival_canon: str,
         barca_es_local: bool,
+        competition_slug: str = "esp.1",
         force_refresh: bool = False,
     ) -> tuple[str | None, str | None, bool]:
         """Locate the real ESPN event_id between Barcelona and rival.
@@ -195,14 +200,17 @@ class MatchContextClient:
 
         # 1. Check live/today scoreboard
         sb = self._fetch_json_cached(
-            ESPN_SCOREBOARD_URL, "espn_scoreboard_esp1", ttl_hours=0.25, force_refresh=force_refresh
+            ESPN_SCOREBOARD_URL.format(league_slug=competition_slug),
+            f"espn_scoreboard_{competition_slug}",
+            ttl_hours=0.25,
+            force_refresh=force_refresh,
         )
         candidates.extend(sb.get("events", []) or [])
 
         # 2. Check upcoming fixtures for Barcelona
         fix = self._fetch_json_cached(
-            ESPN_SCHEDULE_URL.format(team_id=BARCELONA_ESPN_ID) + "?fixture=true",
-            "espn_barca_fixtures",
+            ESPN_SCHEDULE_URL.format(league_slug=competition_slug, team_id=BARCELONA_ESPN_ID) + "?fixture=true",
+            f"espn_barca_fixtures_{competition_slug}",
             ttl_hours=2.0,
             force_refresh=force_refresh,
         )
@@ -210,8 +218,8 @@ class MatchContextClient:
 
         # 3. Check already played Barcelona matches as fallback
         played = self._fetch_json_cached(
-            ESPN_SCHEDULE_URL.format(team_id=BARCELONA_ESPN_ID),
-            "espn_barca_schedule_played",
+            ESPN_SCHEDULE_URL.format(league_slug=competition_slug, team_id=BARCELONA_ESPN_ID),
+            f"espn_barca_schedule_played_{competition_slug}",
             ttl_hours=6.0,
             force_refresh=force_refresh,
         )
@@ -377,12 +385,13 @@ class MatchContextClient:
         bajas_detectadas: list[dict[str, str]],
         manual_exclusions: list[str],
         manual_lineup: list[str] | str | None = None,
+        competition_slug: str = "esp.1",
         force_refresh: bool = False,
     ) -> TeamLineupContext:
         """Build probable XI from the team's last 3-5 real played matches on ESPN."""
         sched = self._fetch_json_cached(
-            ESPN_SCHEDULE_URL.format(team_id=team_id),
-            f"espn_schedule_played_{team_id}",
+            ESPN_SCHEDULE_URL.format(league_slug=competition_slug, team_id=team_id),
+            f"espn_schedule_played_{competition_slug}_{team_id}",
             ttl_hours=6.0,
             force_refresh=force_refresh,
         )
@@ -404,8 +413,8 @@ class MatchContextClient:
             if not ev_id:
                 continue
             sm = self._fetch_json_cached(
-                ESPN_SUMMARY_URL.format(event_id=ev_id),
-                f"espn_summary_{ev_id}",
+                ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
+                f"espn_summary_{competition_slug}_{ev_id}",
                 ttl_hours=24.0,
                 force_refresh=False,
             )
@@ -526,6 +535,73 @@ class MatchContextClient:
             bajas_manuales=manual_exclusions,
         )
 
+    def fetch_espn_team_matches_df(
+        self,
+        team_id: str,
+        team_name: str,
+        competition_slug: str = "uefa.champions",
+    ) -> Any:
+        """Build a minimal historical match DataFrame from ESPN schedule for rivals outside football-data."""
+        import pandas as pd
+
+        rows: list[dict[str, Any]] = []
+        for slug in (competition_slug, "uefa.champions", "eng.1", "ger.1", "ita.1", "fra.1"):
+            if not slug or not team_id:
+                continue
+            sched = self._fetch_json_cached(
+                ESPN_SCHEDULE_URL.format(league_slug=slug, team_id=team_id),
+                f"espn_schedule_played_{slug}_{team_id}",
+                ttl_hours=6.0,
+            )
+            for ev in sched.get("events", []) or []:
+                comp = (ev.get("competitions") or [{}])[0]
+                if comp.get("status", {}).get("type", {}).get("name") != "STATUS_FULL_TIME":
+                    continue
+                comps = comp.get("competitors", []) or []
+                hc = next((c for c in comps if c.get("homeAway") == "home"), None)
+                ac = next((c for c in comps if c.get("homeAway") == "away"), None)
+                if not hc or not ac:
+                    continue
+                try:
+                    hg = int(float((hc.get("score") or {}).get("value", 0)))
+                    ag = int(float((ac.get("score") or {}).get("value", 0)))
+                except Exception:
+                    continue
+                h_t = team_name if str(hc.get("team", {}).get("id", "")) == str(team_id) else normalize_team_name(
+                    str(hc.get("team", {}).get("displayName", "Opp"))
+                )
+                a_t = team_name if str(ac.get("team", {}).get("id", "")) == str(team_id) else normalize_team_name(
+                    str(ac.get("team", {}).get("displayName", "Opp"))
+                )
+                dt = pd.to_datetime(ev.get("date", ""), errors="coerce")
+                if pd.isna(dt):
+                    continue
+                rows.append({
+                    "Season": config.DEFAULT_TEMPORADA,
+                    "Date": dt.tz_localize(None) if dt.tzinfo else dt,
+                    "HomeTeam": h_t,
+                    "AwayTeam": a_t,
+                    "FTHG": hg,
+                    "FTAG": ag,
+                    "HTHG": round(hg * 0.45),
+                    "HTAG": round(ag * 0.45),
+                    "HS": 12,
+                    "AS": 11,
+                    "HST": 4,
+                    "AST": 4,
+                    "HC": 5,
+                    "AC": 4,
+                    "HF": 12,
+                    "AF": 12,
+                    "HY": 2,
+                    "AY": 2,
+                    "HR": 0,
+                    "AR": 0,
+                })
+            if rows:
+                break
+        return pd.DataFrame(rows)
+
     def fetch_match_context(
         self,
         rival: str,
@@ -534,29 +610,74 @@ class MatchContextClient:
         rival_squad: list[PlayerStats],
         excluir_jugadores: list[str] | str | None = None,
         alineacion_barca: list[str] | str | None = None,
+        event_id: str | None = None,
+        competition_slug: str = "esp.1",
         force_refresh: bool = False,
     ) -> MatchContext:
         """Build complete real-world match context for Barcelona vs Rival."""
         rival_canon = normalize_team_name(rival)
         barca_id, barca_logo = self.player_client.get_espn_team_id_and_logo("Barcelona")
         try:
-            rival_id, rival_logo = self.player_client.get_espn_team_id_and_logo(rival_canon)
+            rival_id, rival_logo = self.player_client.get_espn_team_id_and_logo(
+                rival_canon, competition_slug=competition_slug
+            )
         except Exception:
             rival_id, rival_logo = "", ""
 
-        ev_id, ev_date, is_today = self._find_event(
-            rival_canon, barca_es_local=barca_es_local, force_refresh=force_refresh
-        )
+        ev_id = event_id
+        ev_date: str | None = None
+        is_today = False
+        if not ev_id:
+            ev_id, ev_date, is_today = self._find_event(
+                rival_canon,
+                barca_es_local=barca_es_local,
+                competition_slug=competition_slug,
+                force_refresh=force_refresh,
+            )
 
         summary: dict[str, Any] = {}
         if ev_id:
             ttl = (10.0 / 60.0) if is_today else 6.0
             summary = self._fetch_json_cached(
-                ESPN_SUMMARY_URL.format(event_id=ev_id),
-                f"espn_summary_{ev_id}",
+                ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
+                f"espn_summary_{competition_slug}_{ev_id}",
                 ttl_hours=ttl,
                 force_refresh=force_refresh,
             )
+
+        # Extract date, status, real scores, and rival_id/logo from summary header if available
+        match_status = "upcoming"
+        real_home_score: int | None = None
+        real_away_score: int | None = None
+        header_comp = (summary.get("header", {}).get("competitions") or [{}])[0]
+        if header_comp:
+            if not ev_date and header_comp.get("date"):
+                ev_date = str(header_comp.get("date"))
+            st_type = header_comp.get("status", {}).get("type", {})
+            st_name = str(st_type.get("name", "")).upper()
+            st_state = str(st_type.get("state", "")).lower()
+            if st_name == "STATUS_FULL_TIME" or st_state == "post":
+                match_status = "played"
+            elif st_state == "in":
+                match_status = "live"
+            for comp_entry in header_comp.get("competitors", []) or []:
+                tid = str(comp_entry.get("team", {}).get("id", ""))
+                ha = comp_entry.get("homeAway")
+                if tid and tid != barca_id and not rival_id:
+                    rival_id = tid
+                logos = comp_entry.get("team", {}).get("logos", []) or []
+                if tid and tid != barca_id and logos and logos[0].get("href"):
+                    rival_logo = str(logos[0]["href"])
+                if match_status in ("played", "live"):
+                    sc_raw = comp_entry.get("score")
+                    try:
+                        sc_val = int(float(sc_raw)) if sc_raw is not None else None
+                    except Exception:
+                        sc_val = None
+                    if ha == "home":
+                        real_home_score = sc_val
+                    elif ha == "away":
+                        real_away_score = sc_val
 
         arbitro_estado, arbitro_nombre, factor_arbitro_auto = self._extract_official(summary)
 
@@ -567,14 +688,12 @@ class MatchContextClient:
             else []
         )
 
-        manual_list = _parse_exclusion_list(excluir_jugadores)
         manual_display = (
             [x.strip() for x in excluir_jugadores.split(",") if x.strip()]
             if isinstance(excluir_jugadores, str)
             else [str(x).strip() for x in (excluir_jugadores or []) if str(x).strip()]
         )
 
-        # Check if ESPN summary already has confirmed official 11-player starting rosters
         rosters = summary.get("rosters", []) or []
         barca_roster_blk = next(
             (r for r in rosters if str(r.get("team", {}).get("id", "")) == str(barca_id)), None
@@ -620,6 +739,7 @@ class MatchContextClient:
                 barca_bajas_auto,
                 manual_display,
                 manual_lineup=alineacion_barca,
+                competition_slug=competition_slug,
                 force_refresh=force_refresh,
             )
             if rival_id and rival_squad:
@@ -630,6 +750,7 @@ class MatchContextClient:
                     rival_squad,
                     rival_bajas_auto,
                     [],
+                    competition_slug=competition_slug,
                     force_refresh=force_refresh,
                 )
             else:
@@ -643,10 +764,21 @@ class MatchContextClient:
                     bajas_detectadas=rival_bajas_auto,
                 )
 
+        comp_name_map = {
+            "esp.1": "LaLiga",
+            "uefa.champions": "Champions League",
+            "esp.copa_del_rey": "Copa del Rey",
+            "esp.super_cup": "Supercopa de España",
+        }
+
         return MatchContext(
             event_id=ev_id,
             fecha=ev_date,
-            competicion="LaLiga",
+            competicion=comp_name_map.get(competition_slug, "LaLiga"),
+            competition_slug=competition_slug,
+            match_status=match_status,
+            real_home_score=real_home_score,
+            real_away_score=real_away_score,
             arbitro_estado=arbitro_estado,
             arbitro_nombre=arbitro_nombre,
             factor_arbitro_auto=factor_arbitro_auto,

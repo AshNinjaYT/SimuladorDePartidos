@@ -139,6 +139,70 @@ def test_api_ev_calculation() -> None:
     assert results[0]["is_value"] is True
 
 
+def test_api_schedule_and_ordering() -> None:
+    resp = client.get("/api/schedule")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["competitions"]) >= 1
+    assert data["next_match"] is not None
+
+    upcoming = data["upcoming"]
+    played = data["played"]
+    assert len(upcoming) >= 1
+    assert len(played) >= 1
+
+    # No duplicate event_ids across upcoming + played
+    all_ids = [m["event_id"] for m in upcoming + played]
+    assert len(all_ids) == len(set(all_ids))
+
+    # Chronological upcoming, reverse-chronological played
+    up_dates = [m["date_iso"] for m in upcoming]
+    assert up_dates == sorted(up_dates)
+    pl_dates = [m["date_iso"] for m in played]
+    assert pl_dates == sorted(pl_dates, reverse=True)
+
+
+def test_api_simulate_ucl_and_played_out_of_sample() -> None:
+    sched = client.get("/api/schedule").json()
+
+    # 1. Champions League upcoming match (non-LaLiga rival)
+    ucl_up = [m for m in sched["upcoming"] if m["competition_slug"] == "uefa.champions"]
+    if ucl_up:
+        m = ucl_up[0]
+        r_ucl = client.post(
+            "/api/simulate",
+            json={
+                "rival_id": m["rival_name"],
+                "barca_local": m["barca_es_local"],
+                "simulaciones": 5_000,
+                "event_id": m["event_id"],
+                "competition_slug": "uefa.champions",
+            },
+        )
+        assert r_ucl.status_code == 200
+        d_ucl = r_ucl.json()
+        assert d_ucl["competition_slug"] == "uefa.champions"
+        assert len(d_ucl["barca"]["titulares"]) == 11
+
+    # 2. Already played match (out-of-sample + real score)
+    played_match = sched["played"][0]
+    r_pl = client.post(
+        "/api/simulate",
+        json={
+            "rival_id": played_match["rival_name"],
+            "barca_local": played_match["barca_es_local"],
+            "simulaciones": 5_000,
+            "event_id": played_match["event_id"],
+            "competition_slug": played_match["competition_slug"],
+        },
+    )
+    assert r_pl.status_code == 200
+    d_pl = r_pl.json()
+    assert d_pl["match_status"] == "played"
+    assert d_pl["real_home_score"] is not None
+    assert d_pl["real_away_score"] is not None
+
+
 def test_colab_ui_notebook_json_and_syntax() -> None:
     nb_path = Path(__file__).resolve().parent.parent / "notebooks" / "colab_ui.ipynb"
     assert nb_path.exists()

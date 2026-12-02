@@ -58,6 +58,8 @@ def simular_partido(
     arbitro: str | float | None = None,
     alineacion_barca: list[str] | str | None = None,
     excluir_jugadores: list[str] | str | None = None,
+    event_id: str | None = None,
+    competition_slug: str = "esp.1",
     n_simulaciones: int = config.DEFAULT_N_SIMULACIONES,
     seed: int | None = config.DEFAULT_SEED,
     cuotas_casa: dict[str, float] | None = None,
@@ -85,11 +87,11 @@ def simular_partido(
 
     # Fetch player stats for Barcelona and rival
     barca_players, barca_src = ps_client.fetch_team_players(
-        "Barcelona", temporada=temporada, force_refresh=force_refresh
+        "Barcelona", temporada=temporada, force_refresh=force_refresh, competition_slug=competition_slug
     )
     try:
         rival_players, rival_src = ps_client.fetch_team_players(
-            rival_canon, temporada=temporada, force_refresh=force_refresh
+            rival_canon, temporada=temporada, force_refresh=force_refresh, competition_slug=competition_slug
         )
     except Exception as exc:
         logger.warning("Could not load player stats for %s: %s", rival_canon, exc)
@@ -104,8 +106,46 @@ def simular_partido(
         rival_squad=rival_players,
         excluir_jugadores=excluir_jugadores,
         alineacion_barca=alineacion_barca,
+        event_id=event_id,
+        competition_slug=competition_slug,
         force_refresh=force_refresh,
     )
+
+    # Ensure rival has historical match data (SP1 -> European domestic league -> ESPN schedule fallback)
+    rival_dataset_note: str | None = None
+    has_rival_in_sp1 = (matches_df["HomeTeam"] == rival_canon).any() or (matches_df["AwayTeam"] == rival_canon).any()
+    if not has_rival_in_sp1:
+        import pandas as pd
+
+        dom_df, dom_src = fd_client.find_rival_domestic_matches(
+            rival_canon, seasons_to_load, force_refresh=force_refresh
+        )
+        if dom_df is not None:
+            rival_only = dom_df[(dom_df["HomeTeam"] == rival_canon) | (dom_df["AwayTeam"] == rival_canon)]
+            matches_df = pd.concat([matches_df, rival_only], ignore_index=True)
+            rival_dataset_note = f"{rival_canon}: {dom_src}"
+        elif match_ctx.rival_lineup.team_id:
+            espn_df = ctx_client.fetch_espn_team_matches_df(
+                match_ctx.rival_lineup.team_id,
+                rival_canon,
+                competition_slug=competition_slug,
+            )
+            if not espn_df.empty:
+                matches_df = pd.concat([matches_df, espn_df], ignore_index=True)
+                rival_dataset_note = f"{rival_canon}: ESPN schedule ({competition_slug}, {len(espn_df)} partidos)"
+            else:
+                rival_dataset_note = f"{rival_canon}: prior bayesiano de liga (sin historial)"
+        else:
+            rival_dataset_note = f"{rival_canon}: prior bayesiano de liga (sin historial)"
+
+    # Out-of-sample pre-match cutoff when simulating an already-played match
+    ref_date = None
+    if match_ctx.match_status == "played" and match_ctx.fecha:
+        import pandas as pd
+
+        parsed_dt = pd.to_datetime(match_ctx.fecha, errors="coerce")
+        if not pd.isna(parsed_dt):
+            ref_date = parsed_dt.tz_localize(None) if parsed_dt.tzinfo else parsed_dt
 
     referee_factor = (
         match_ctx.factor_arbitro_auto
@@ -117,6 +157,7 @@ def simular_partido(
         home_team=home_team,
         away_team=away_team,
         current_season=temporada,
+        ref_date=ref_date,
         referee_factor=referee_factor,
     )
     dispersions = estimate_league_dispersions(matches_df)
@@ -188,11 +229,17 @@ def simular_partido(
         "jugadores_barca": describe_player_source(barca_src, barca_players),
         "jugadores_rival": describe_player_source(rival_src, rival_players),
     }
+    if rival_dataset_note:
+        data_sources["rival_dataset"] = rival_dataset_note
     resultados["data_sources"] = data_sources
     resultados["match_info"] = {
         "event_id": match_ctx.event_id,
         "fecha": match_ctx.fecha,
-        "competicion": competicion,
+        "competicion": match_ctx.competicion,
+        "competition_slug": match_ctx.competition_slug,
+        "status": match_ctx.match_status,
+        "real_home_score": match_ctx.real_home_score,
+        "real_away_score": match_ctx.real_away_score,
         "arbitro_estado": match_ctx.arbitro_estado,
         "arbitro_nombre": match_ctx.arbitro_nombre,
         "factor_arbitro_usado": referee_factor,

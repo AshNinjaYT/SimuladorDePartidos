@@ -204,3 +204,24 @@ class FootballDataClient:
             raise RuntimeError("No season data could be loaded from any source.")
         combined = pd.concat(frames, ignore_index=True).sort_values("Date").reset_index(drop=True)
         return combined, statuses
+
+    def find_rival_domestic_matches(
+        self,
+        rival_canon: str,
+        temporadas: Iterable[str],
+        force_refresh: bool = False,
+    ) -> tuple[pd.DataFrame | None, str | None]:
+        """Search supported European domestic leagues in football-data.co.uk for a non-LaLiga rival."""
+        for code in config.EUROPEAN_DOMESTIC_CODES:
+            try:
+                df, _ = self.fetch_seasons(
+                    temporadas=temporadas,
+                    competicion=code,
+                    force_refresh=force_refresh,
+                )
+                has_team = (df["HomeTeam"] == rival_canon).any() or (df["AwayTeam"] == rival_canon).any()
+                if has_team:
+                    return df, f"football-data.co.uk ({code})"
+            except Exception:
+                continue
+        return None, None

@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseMeta, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type Player, type Simulation, type Team } from './api'
+import { parseMeta, parseSchedule, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type Player, type ScheduleData, type ScheduleMatch, type Simulation, type Team } from './api'
+
+function formatMadridDate(iso: string) {
+  if (!iso) return '—'
+  try {
+    const d = new Date(iso)
+    const day = new Intl.DateTimeFormat('es-ES', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/Madrid' }).format(d)
+    const time = new Intl.DateTimeFormat('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Madrid' }).format(d)
+    return `${day} · ${time}`
+  } catch { return iso }
+}
 
 type IconName = 'refresh' | 'play' | 'close' | 'search' | 'info' | 'arrow' | 'connect' | 'pitch' | 'check'
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
@@ -77,6 +87,13 @@ export default function App() {
   const [baseDraft, setBaseDraft] = useState(base)
   const [connectionOpen, setConnectionOpen] = useState(false)
   const [meta, setMeta] = useState<Meta | null>(null)
+  const [schedule, setSchedule] = useState<ScheduleData | null>(null)
+  const [schedTab, setSchedTab] = useState<'upcoming' | 'played'>('upcoming')
+  const [schedComp, setSchedComp] = useState<string>('all')
+  const [schedOrder, setSchedOrder] = useState<'chrono' | 'comp'>('chrono')
+  const [schedOpen, setSchedOpen] = useState(true)
+  const [activeEventId, setActiveEventId] = useState<string | null>(null)
+  const [activeCompSlug, setActiveCompSlug] = useState<string>('esp.1')
   const [data, setData] = useState<Simulation | null>(null)
   const [opponent, setOpponent] = useState('')
   const [venue, setVenue] = useState('local')
@@ -103,10 +120,29 @@ export default function App() {
   useEffect(() => {
     const current = ++connectGeneration.current
     setConnecting(true); setError(''); setMeta(null)
-    requestApi(base, '/api/meta').then(parseMeta).then(result => {
+    Promise.all([
+      requestApi(base, '/api/meta').then(parseMeta),
+      requestApi(base, '/api/schedule').then(parseSchedule).catch(() => null),
+    ]).then(([metaRes, schedRes]) => {
       if (current !== connectGeneration.current) return
-      setMeta(result)
-      setOpponent(old => result.equipos.some(t => t.id === old && t.id !== result.barca_id) ? old : result.equipos.find(t => t.id !== result.barca_id)?.id || '')
+      setMeta(metaRes)
+      setSchedule(schedRes)
+      const next = schedRes?.next_match
+      if (next) {
+        setOpponent(next.rival_name)
+        setVenue(next.barca_es_local ? 'local' : 'visitante')
+        setActiveEventId(next.event_id)
+        setActiveCompSlug(next.competition_slug)
+        simulateMatch({
+          rivalId: next.rival_name,
+          isLocal: next.barca_es_local,
+          eventId: next.event_id,
+          compSlug: next.competition_slug,
+          metaObj: metaRes,
+        })
+      } else {
+        setOpponent(old => metaRes.equipos.some(t => t.id === old && t.id !== metaRes.barca_id) ? old : metaRes.equipos.find(t => t.id !== metaRes.barca_id)?.id || '')
+      }
     }).catch(e => { if (current === connectGeneration.current) setError(e instanceof Error ? e.message : 'No se pudo conectar con la API.') })
       .finally(() => { if (current === connectGeneration.current) setConnecting(false) })
     return () => { connectGeneration.current++ }
@@ -124,15 +160,21 @@ export default function App() {
     setSearch('')
   }
   const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setError('') }
-  async function simulate() {
-    if (!meta || !opponent || loading) return
+  async function simulateMatch(opts?: { rivalId?: string; isLocal?: boolean; eventId?: string | null; compSlug?: string; metaObj?: Meta }) {
+    const m = opts?.metaObj || meta
+    const rId = opts?.rivalId ?? opponent
+    if (!m || !rId || loading) return
     const current = ++generation.current
     setLoading(true); setError('')
     try {
       const result = parseSimulation(await requestApi(base, '/api/simulate', {
-        rival_id: opponent, barca_local: venue === 'local', simulaciones: Number(iterations),
+        rival_id: rId,
+        barca_local: opts?.isLocal ?? (venue === 'local'),
+        simulaciones: Number(iterations),
         factor_arbitro: refereeMode === 'auto' ? null : Number(referee),
-        bajas_manuales: manual.map(m => ({ equipo_id: m.team.id, jugador_id: m.player.id })),
+        bajas_manuales: manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
+        event_id: opts?.eventId !== undefined ? opts.eventId : activeEventId,
+        competition_slug: opts?.compSlug ?? activeCompSlug,
       }))
       if (current !== generation.current) return
       setData(result)
@@ -140,6 +182,20 @@ export default function App() {
       setToast('Simulación recibida. Datos actualizados.')
     } catch (e) { if (current === generation.current) setError(e instanceof Error ? e.message : 'No se pudo completar la simulación.') }
     finally { setLoading(false) }
+  }
+  const simulate = () => simulateMatch()
+  const selectScheduleMatch = (m: ScheduleMatch) => {
+    changeSettings()
+    setOpponent(m.rival_name)
+    setVenue(m.barca_es_local ? 'local' : 'visitante')
+    setActiveEventId(m.event_id)
+    setActiveCompSlug(m.competition_slug)
+    simulateMatch({
+      rivalId: m.rival_name,
+      isLocal: m.barca_es_local,
+      eventId: m.event_id,
+      compSlug: m.competition_slug,
+    })
   }
   const searchResults = search ? members.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
   const benchTeam = data ? bench === 'barca' ? data.barca : data.rival : undefined
@@ -160,17 +216,124 @@ export default function App() {
         setBase(trimmed); setReload(r => r + 1)
       }}><div><h2>Conexión con el servidor</h2><p>Déjalo vacío para usar la API del mismo dominio. Un servidor externo debe permitir CORS.</p></div><label>URL del backend<input type="url" placeholder="https://tu-servidor" value={baseDraft} onChange={e => setBaseDraft(e.target.value)} /></label><button className="button primary" type="submit" disabled={connecting}>Conectar<Icon name="arrow" /></button></form>}
       {error && <div className="connection-alert" role="alert"><Icon name="info" /><div><strong>No se han podido cargar los datos</strong><p>{error} No se mostrarán resultados sin una respuesta válida del servidor.</p></div><button onClick={() => setConnectionOpen(true)}>Revisar conexión<Icon name="arrow" size={14} /></button></div>}
+      <section className="schedule-card card">
+        <div className="schedule-header">
+          <div className="schedule-title">
+            <span className="mini-bar" />
+            <div>
+              <h2>Calendario Oficial FC Barcelona</h2>
+              <p>Temporada 2026-27 · LaLiga, Champions, Copa y Supercopa</p>
+            </div>
+          </div>
+          <div className="schedule-header-actions">
+            <div className="segmented">
+              <button type="button" className={schedTab === 'upcoming' ? 'active' : ''} onClick={() => setSchedTab('upcoming')}>
+                Próximos ({schedule?.upcoming.length ?? 0})
+              </button>
+              <button type="button" className={schedTab === 'played' ? 'active' : ''} onClick={() => setSchedTab('played')}>
+                Histórico ({schedule?.played.length ?? 0})
+              </button>
+            </div>
+            <div className="segmented">
+              <button type="button" className={schedOrder === 'chrono' ? 'active' : ''} onClick={() => setSchedOrder('chrono')}>Cronológico</button>
+              <button type="button" className={schedOrder === 'comp' ? 'active' : ''} onClick={() => setSchedOrder('comp')}>Por Competición</button>
+            </div>
+            <button type="button" className="button secondary schedule-toggle" onClick={() => setSchedOpen(!schedOpen)}>
+              {schedOpen ? 'Ocultar' : 'Mostrar'}
+            </button>
+          </div>
+        </div>
+        {schedOpen && (
+          <div className="schedule-body">
+            <div className="comp-pills">
+              <button type="button" className={schedComp === 'all' ? 'active' : ''} onClick={() => setSchedComp('all')}>Todas</button>
+              {(schedule?.competitions || []).map(c => (
+                <button key={c.slug} type="button" className={schedComp === c.slug ? 'active' : ''} onClick={() => setSchedComp(c.slug)}>
+                  {c.logo && <img src={c.logo} alt={c.name} referrerPolicy="no-referrer" />}
+                  {c.name}
+                </button>
+              ))}
+            </div>
+            <div className="schedule-list">
+              {(() => {
+                const rawList = schedTab === 'upcoming' ? (schedule?.upcoming || []) : (schedule?.played || [])
+                const filtered = schedComp === 'all' ? rawList : rawList.filter(m => m.competition_slug === schedComp)
+                if (!filtered.length) return <div className="schedule-empty">No hay partidos registrados para este filtro.</div>
+
+                const renderRow = (m: ScheduleMatch) => {
+                  const isActive = activeEventId === m.event_id
+                  const isNext = schedule?.next_match?.event_id === m.event_id
+                  const resLabel = m.barca_result === 'W' ? 'V' : m.barca_result === 'D' ? 'E' : m.barca_result === 'L' ? 'D' : ''
+                  return (
+                    <button key={m.event_id} type="button" className={`schedule-row ${isActive ? 'active' : ''}`} onClick={() => selectScheduleMatch(m)}>
+                      <div className="sched-meta">
+                        <span className="sched-date">{formatMadridDate(m.date_iso)}</span>
+                        <span className="sched-comp">
+                          {m.competition_logo && <img src={m.competition_logo} alt={m.competition_name} referrerPolicy="no-referrer" />}
+                          {m.competition_name} · {m.round_label}
+                        </span>
+                      </div>
+                      <div className="sched-teams">
+                        <span className="sched-team home">
+                          <span>{m.home_team}</span>
+                          <Image src={m.home_logo} name={m.home_team} fallback={initials(m.home_team)} className="sched-logo" />
+                        </span>
+                        <span className="sched-center">
+                          {m.status === 'played' && m.home_score != null && m.away_score != null ? (
+                            <>
+                              <strong>{m.home_score} – {m.away_score}</strong>
+                              {resLabel && <em className={`res-pill ${m.barca_result}`}>{resLabel}</em>}
+                            </>
+                          ) : (
+                            <span className="sched-vs">vs</span>
+                          )}
+                        </span>
+                        <span className="sched-team away">
+                          <Image src={m.away_logo} name={m.away_team} fallback={initials(m.away_team)} className="sched-logo" />
+                          <span>{m.away_team}</span>
+                        </span>
+                      </div>
+                      <div className="sched-badge-col">
+                        {isNext && <span className="next-tag">Siguiente partido</span>}
+                      </div>
+                    </button>
+                  )
+                }
+
+                if (schedOrder === 'comp' && schedComp === 'all') {
+                  return (schedule?.competitions || []).map(c => {
+                    const group = filtered.filter(m => m.competition_slug === c.slug)
+                    if (!group.length) return null
+                    return (
+                      <div key={c.slug} className="sched-comp-group">
+                        <div className="sched-comp-header">
+                          {c.logo && <img src={c.logo} alt={c.name} referrerPolicy="no-referrer" />}
+                          <span>{c.name}</span>
+                          <small>{group.length} partidos</small>
+                        </div>
+                        {group.map(renderRow)}
+                      </div>
+                    )
+                  })
+                }
+                return filtered.map(renderRow)
+              })()}
+            </div>
+          </div>
+        )}
+      </section>
+
       <section className="top-section">
         <div className="controls card">
-          <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
-          <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+          <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+          <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setActiveEventId(null); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
           <div className="referee-control"><label className="control-label" htmlFor="referee-mode">Factor Árbitro <strong>{refereeMode === 'auto' ? fmt(data?.factor_arbitro, 2) : Number(referee).toFixed(2)}</strong></label><div className="referee-input"><select id="referee-mode" disabled={loading} value={refereeMode} onChange={e => { changeSettings(); setRefereeMode(e.target.value) }}><option value="auto">Automático</option><option value="manual">Manual</option></select><input aria-label="Ajuste manual del árbitro" disabled={refereeMode === 'auto' || loading} type="range" min=".5" max="1.5" step=".05" value={referee} onChange={e => { changeSettings(); setReferee(e.target.value) }} /></div></div>
           <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => { changeSettings(); setIterations(e.target.value) }}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
           <div className="control-actions"><button className="button secondary" disabled={loading || connecting} onClick={() => { generation.current++; setData(null); setReload(r => r + 1) }}><Icon name="refresh" />Actualizar</button><button className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
         </div>
         <div className="scoreboard card" aria-busy={loading}>
-          <div className="match-context">ANÁLISIS PREPARTIDO<span>/</span>{data ? 'Resultados del servidor' : 'Esperando simulación'}</div>
-          <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small></div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
+          <div className="match-context">{data ? `${data.competition_name.toUpperCase()} · ${data.match_status === 'played' ? 'ANÁLISIS PRE-PARTIDO (OUT-OF-SAMPLE)' : 'ANÁLISIS PREPARTIDO'}` : 'ANÁLISIS PREPARTIDO'}<span>/</span>{data ? 'Resultados del servidor' : 'Esperando simulación'}</div>
+          <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
           <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
           <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
           <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span>{data?.arbitro_nombre ? `Árbitro: ${data.arbitro_nombre}` : 'Árbitro sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>

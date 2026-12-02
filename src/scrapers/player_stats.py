@@ -16,8 +16,9 @@ from src.scrapers.football_data import _strip_accents, normalize_team_name
 
 logger = logging.getLogger(__name__)
 
+ESPN_LEAGUE_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/teams"
 ESPN_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams"
-ESPN_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/teams/{team_id}/roster"
+ESPN_ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/teams/{team_id}/roster"
 UNDERSTAT_TEAM_URL = "https://understat.com/team/{team_slug}/{year}"
 FOTMOB_TEAM_URL = "https://www.fotmob.com/api/data/teams?id={team_id}"
 
@@ -323,64 +324,92 @@ class PlayerStatsClient:
             raise ValueError("FotMob parsed zero squad players")
         return results
 
-    def _resolve_espn_team_id(self, canonical_team: str) -> str:
+    def _load_espn_league_teams(self, league_slug: str) -> None:
         if self._espn_team_map is None:
+            self._espn_team_map = {}
+        try:
             with httpx.Client(timeout=self.timeout, follow_redirects=True, headers=self._headers()) as client:
-                resp = client.get(ESPN_TEAMS_URL)
-                resp.raise_for_status()
+                resp = client.get(ESPN_LEAGUE_TEAMS_URL.format(league_slug=league_slug))
+                if resp.status_code != 200:
+                    return
                 data = resp.json()
+        except Exception:
+            return
 
-            mapping: dict[str, str] = {}
-            logo_map: dict[str, str] = {}
-            leagues = data.get("sports", [{}])[0].get("leagues", [{}])
-            teams = leagues[0].get("teams", []) if leagues else []
-            for entry in teams:
-                t = entry.get("team", {})
-                tid = str(t.get("id", ""))
-                logos = t.get("logos", []) or []
-                logo_href = str(logos[0].get("href", "")) if logos else (
-                    f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png" if tid else ""
-                )
-                if tid and logo_href:
-                    logo_map[tid] = logo_href
-                for candidate in (
-                    t.get("displayName", ""),
-                    t.get("shortDisplayName", ""),
-                    t.get("name", ""),
-                    t.get("location", ""),
-                ):
-                    if candidate:
-                        norm = normalize_team_name(candidate)
-                        mapping[norm.lower()] = tid
-                        mapping[candidate.lower()] = tid
-            self._espn_team_map = mapping
-            self._espn_logo_map = logo_map
+        leagues = data.get("sports", [{}])[0].get("leagues", [{}])
+        teams = leagues[0].get("teams", []) if leagues else []
+        for entry in teams:
+            t = entry.get("team", {})
+            tid = str(t.get("id", ""))
+            logos = t.get("logos", []) or []
+            logo_href = str(logos[0].get("href", "")) if logos else (
+                f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png" if tid else ""
+            )
+            if tid and logo_href:
+                self._espn_logo_map[tid] = logo_href
+            for candidate in (
+                t.get("displayName", ""),
+                t.get("shortDisplayName", ""),
+                t.get("name", ""),
+                t.get("location", ""),
+            ):
+                if candidate:
+                    norm = normalize_team_name(candidate)
+                    self._espn_team_map.setdefault(norm.lower(), tid)
+                    self._espn_team_map.setdefault(candidate.lower(), tid)
+
+    def _resolve_espn_team_id(
+        self, canonical_team: str, competition_slug: str = "esp.1"
+    ) -> str:
+        if self._espn_team_map is None:
+            self._load_espn_league_teams("esp.1")
 
         key = canonical_team.lower()
         if key in self._espn_team_map:
             return self._espn_team_map[key]
+
+        # Probe competition & major European leagues if team not in esp.1
+        for slug in (competition_slug, "uefa.champions", "eng.1", "ger.1", "ita.1", "fra.1", "ned.1", "por.1", "esp.2"):
+            if slug and slug != "esp.1":
+                self._load_espn_league_teams(slug)
+                if key in self._espn_team_map:
+                    return self._espn_team_map[key]
+
         for k, v in self._espn_team_map.items():
             if key in k or k in key:
                 return v
-        raise ValueError(f"Team '{canonical_team}' not found in ESPN LaLiga teams list")
+        raise ValueError(f"Team '{canonical_team}' not found in ESPN teams list")
 
-    def get_espn_team_id_and_logo(self, team: str) -> tuple[str, str]:
+    def get_espn_team_id_and_logo(
+        self, team: str, competition_slug: str = "esp.1"
+    ) -> tuple[str, str]:
         """Return (espn_team_id, logo_url) for a canonical or raw team name."""
         canonical = normalize_team_name(team)
-        tid = self._resolve_espn_team_id(canonical)
+        tid = self._resolve_espn_team_id(canonical, competition_slug=competition_slug)
         logo = self._espn_logo_map.get(
             tid, f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png"
         )
         return tid, logo
 
-    def _fetch_espn(self, canonical_team: str) -> list[PlayerStats]:
-        team_id = self._resolve_espn_team_id(canonical_team)
-        url = ESPN_ROSTER_URL.format(team_id=team_id)
-
+    def _fetch_espn(
+        self,
+        canonical_team: str,
+        competition_slug: str = "esp.1",
+        team_id_override: str | None = None,
+    ) -> list[PlayerStats]:
+        team_id = team_id_override or self._resolve_espn_team_id(
+            canonical_team, competition_slug=competition_slug
+        )
+        data: dict[str, Any] = {}
         with httpx.Client(timeout=self.timeout, follow_redirects=True, headers=self._headers()) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            data = resp.json()
+            for slug in (competition_slug, "esp.1", "uefa.champions", "eng.1", "ger.1", "ita.1", "fra.1"):
+                url = ESPN_ROSTER_URL.format(league_slug=slug, team_id=team_id)
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if payload.get("athletes"):
+                        data = payload
+                        break
 
         athletes = data.get("athletes", [])
         if not athletes:
@@ -479,6 +508,8 @@ class PlayerStatsClient:
         team: str,
         temporada: str = config.DEFAULT_TEMPORADA,
         force_refresh: bool = False,
+        competition_slug: str = "esp.1",
+        team_id_override: str | None = None,
     ) -> tuple[list[PlayerStats], str]:
         """Fetch player stats for a team with Understat -> FotMob -> ESPN -> Stale Cache fallback."""
         canonical = normalize_team_name(team)
@@ -514,7 +545,11 @@ class PlayerStatsClient:
 
         # Layer 3: ESPN Open API
         try:
-            players = self._fetch_espn(canonical)
+            players = self._fetch_espn(
+                canonical,
+                competition_slug=competition_slug,
+                team_id_override=team_id_override,
+            )
             self.cache.save_json(cache_key, [p.to_dict() for p in players])
             logger.info("Fetched %d players for %s from ESPN API fallback", len(players), canonical)
             return players, "espn_api_fallback"

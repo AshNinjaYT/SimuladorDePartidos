@@ -19,6 +19,7 @@ from src.analytics.ev_calculator import evaluar_cuotas
 from src.scrapers.cache_manager import CacheManager
 from src.scrapers.football_data import FootballDataClient, normalize_team_name
 from src.scrapers.player_stats import PlayerStatsClient
+from src.scrapers.schedule import BarcaScheduleClient
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,8 @@ class SimulateRequest(BaseModel):
     factor_arbitro: float | None = Field(default=None, ge=0.5, le=2.0)
     bajas_manuales: list[ManualExclusion] = Field(default_factory=list)
     alineacion_barca: list[str] | None = None
+    event_id: str | None = None
+    competition_slug: str = "esp.1"
     forzar_actualizacion: bool = False
 
 
@@ -242,6 +245,12 @@ def serve_favicon() -> FileResponse:
     return FileResponse(fav)
 
 
+@app.get("/api/schedule")
+def get_schedule(forzar_actualizacion: bool = False) -> dict[str, Any]:
+    client = BarcaScheduleClient(cache=CacheManager())
+    return client.fetch_schedule(force_refresh=forzar_actualizacion)
+
+
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     cache = CacheManager()
@@ -256,16 +265,31 @@ def get_meta() -> dict[str, Any]:
     if curr.empty:
         curr = matches_df
 
+    team_logos: dict[str, str] = {}
     team_names = sorted({str(t) for t in curr["HomeTeam"].unique()})
     if "Barcelona" not in team_names:
         team_names.insert(0, "Barcelona")
 
+    # Include non-LaLiga rivals from official schedule (UCL, Copa, Supercopa)
+    try:
+        sched = BarcaScheduleClient(cache=cache).fetch_schedule(force_refresh=False)
+        for m in sched.get("upcoming", []) + sched.get("played", []):
+            r_name = m.get("rival_name")
+            if r_name and r_name not in team_names:
+                team_names.append(r_name)
+                if m.get("rival_logo"):
+                    team_logos[r_name] = m["rival_logo"]
+    except Exception as exc:
+        logger.warning("Could not merge schedule rivals into /api/meta: %s", exc)
+
     equipos: list[dict[str, str]] = []
     for name in team_names:
-        try:
-            _, logo = ps_client.get_espn_team_id_and_logo(name)
-        except Exception:
-            logo = ""
+        logo = team_logos.get(name, "")
+        if not logo:
+            try:
+                _, logo = ps_client.get_espn_team_id_and_logo(name)
+            except Exception:
+                logo = ""
         equipos.append({"id": name, "nombre": name, "logo_url": logo})
 
     return {
@@ -297,6 +321,8 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             arbitro=req.factor_arbitro,
             alineacion_barca=req.alineacion_barca,
             excluir_jugadores=barca_exclusions or None,
+            event_id=req.event_id,
+            competition_slug=req.competition_slug,
             n_simulaciones=req.simulaciones,
             mostrar_reporte=False,
             force_refresh=req.forzar_actualizacion,
@@ -424,6 +450,8 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         f"Jugadores Barça: {ds['jugadores_barca']}",
         f"Jugadores Rival: {ds['jugadores_rival']}",
     ]
+    if ds.get("rival_dataset"):
+        fuentes.append(f"Dataset Rival: {ds['rival_dataset']}")
 
     arbitro_nombre = (
         mi.get("arbitro_nombre")
@@ -432,6 +460,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     )
 
     return {
+        "event_id": mi.get("event_id"),
+        "competition_name": mi.get("competicion", "LaLiga"),
+        "competition_slug": mi.get("competition_slug", req.competition_slug),
+        "match_status": mi.get("status", "upcoming"),
+        "real_home_score": mi.get("real_home_score"),
+        "real_away_score": mi.get("real_away_score"),
+        "match_date": mi.get("fecha"),
         "barca": {
             "id": "Barcelona",
             "nombre": "Barcelona",

@@ -10,7 +10,49 @@ export type Team = {
   titulares: Player[]; suplentes: Player[]; bajas: { id: string; nombre: string; motivo: string }[]
 }
 export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string }
+export type ScheduleMatch = {
+  event_id: string
+  competition_slug: string
+  competition_name: string
+  competition_logo: string
+  round_label: string
+  date_iso: string
+  status: 'played' | 'live' | 'upcoming'
+  barca_es_local: boolean
+  home_team: string
+  away_team: string
+  home_logo: string
+  away_logo: string
+  rival_name: string
+  rival_id: string
+  rival_logo: string
+  venue: string
+  home_score: number | null
+  away_score: number | null
+  barca_result: 'W' | 'D' | 'L' | null
+}
+export type CompetitionSummary = {
+  slug: string
+  name: string
+  logo: string
+  played_count: number
+  upcoming_count: number
+}
+export type ScheduleData = {
+  competitions: CompetitionSummary[]
+  next_match: ScheduleMatch | null
+  upcoming: ScheduleMatch[]
+  played: ScheduleMatch[]
+  by_competition: Record<string, { slug: string; name: string; logo: string; upcoming: ScheduleMatch[]; played: ScheduleMatch[] }>
+}
 export type Simulation = {
+  event_id: string | null
+  competition_name: string
+  competition_slug: string
+  match_status: 'played' | 'live' | 'upcoming'
+  real_home_score: number | null
+  real_away_score: number | null
+  match_date: string | null
   barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus
   arbitro_nombre: string | null; factor_arbitro: number | null
   xg: { local: number | null; visitante: number | null }
@@ -66,6 +108,13 @@ export function parseSimulation(value: unknown): Simulation {
   barca.logo_url = text(s.barca_logo) || barca.logo_url
   rival.logo_url = text(s.rival_logo) || rival.logo_url
   return {
+    event_id: text(s.event_id) || null,
+    competition_name: text(s.competition_name) || 'LaLiga',
+    competition_slug: text(s.competition_slug) || 'esp.1',
+    match_status: s.match_status === 'played' || s.match_status === 'live' ? s.match_status : 'upcoming',
+    real_home_score: number(s.real_home_score),
+    real_away_score: number(s.real_away_score),
+    match_date: text(s.match_date) || null,
     barca, rival, barca_local: s.barca_local, alineacion_estado: status(s.alineacion_estado),
     arbitro_nombre: text(s.arbitro_nombre) || null, factor_arbitro: number(s.factor_arbitro),
     xg: { local: number(xg.local), visitante: number(xg.visitante) },
@@ -74,6 +123,16 @@ export function parseSimulation(value: unknown): Simulation {
     fuentes: array(s.fuentes).filter((v): v is string => typeof v === 'string'),
     estadisticas: Object.fromEntries(Object.entries(object(s.estadisticas)).map(([key, val]) => [key, array(val).map(parseMetric)])),
     backtest: array(s.backtest).map(parseMetric),
+  }
+}
+export function parseSchedule(value: unknown): ScheduleData {
+  const s = object(value)
+  return {
+    competitions: array(s.competitions) as CompetitionSummary[],
+    next_match: s.next_match ? (s.next_match as ScheduleMatch) : null,
+    upcoming: array(s.upcoming) as ScheduleMatch[],
+    played: array(s.played) as ScheduleMatch[],
+    by_competition: object(s.by_competition) as ScheduleData['by_competition'],
   }
 }
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
