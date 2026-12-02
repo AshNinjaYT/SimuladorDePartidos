@@ -275,9 +275,15 @@ class MatchContextClient:
         return ev_id, ev_date, is_today
 
     def _extract_official(self, summary: dict[str, Any]) -> tuple[str, str, float]:
-        officials = summary.get("gameInfo", {}).get("officials", []) or []
+        header_comp = (summary.get("header", {}).get("competitions") or [{}])[0]
+        officials = (
+            summary.get("gameInfo", {}).get("officials")
+            or header_comp.get("officials")
+            or summary.get("boxscore", {}).get("officials")
+            or []
+        )
         if not officials:
-            return "sin_confirmar", "Arbitro sin confirmar", 1.0
+            return "sin_confirmar", "Sin confirmar", 1.0
 
         main_ref = next(
             (
@@ -289,7 +295,7 @@ class MatchContextClient:
         )
         name = str(main_ref.get("displayName") or main_ref.get("fullName") or "").strip()
         if not name:
-            return "sin_confirmar", "Arbitro sin confirmar", 1.0
+            return "sin_confirmar", "Sin confirmar", 1.0
         return "confirmado", name, 1.0
 
     def _extract_injuries_from_summary(

@@ -90,7 +90,7 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
     }
     for player in barca_titulares + rival_titulares:
         assert player["posicion"] in valid_positions
-        assert player["headshot_url"].startswith("https://")
+        assert player["headshot_url"] is None or player["headshot_url"].startswith("https://")
         assert required_markets.issubset(set(player["mercados"].keys()))
 
     for player in barca_titulares:
@@ -112,7 +112,7 @@ def test_match_context_referee_and_confirmed_vs_probable() -> None:
     ctx_client = MatchContextClient()
     estado, nombre, factor = ctx_client._extract_official({})
     assert estado == "sin_confirmar"
-    assert nombre == "Arbitro sin confirmar"
+    assert nombre == "Sin confirmar"
     assert factor == 1.0
 
     estado2, nombre2, _ = ctx_client._extract_official(
@@ -120,6 +120,21 @@ def test_match_context_referee_and_confirmed_vs_probable() -> None:
     )
     assert estado2 == "confirmado"
     assert nombre2 == "Jesus Gil Manzano"
+
+
+def test_media_resolver_and_image_proxy(tmp_path: Path) -> None:
+    from src.scrapers.cache_manager import CacheManager
+    from src.scrapers.media_resolver import MediaResolver
+
+    cm = CacheManager(cache_dir=tmp_path)
+    cm.save_json("media_cache", {"player:pedri": "https://a.espncdn.com/i/headshots/soccer/players/full/302213.png"})
+    resolver = MediaResolver(cache=cm)
+    res = resolver.resolve_player_headshots([{"name": "Pedri", "headshot_url": None}])
+    assert res["Pedri"] == "https://a.espncdn.com/i/headshots/soccer/players/full/302213.png"
+
+    # Disallowed host must return 403
+    bad_proxy = client.get("/api/image-proxy?url=https://evil.example.com/a.png")
+    assert bad_proxy.status_code == 403
 
 
 def test_api_ev_calculation() -> None:

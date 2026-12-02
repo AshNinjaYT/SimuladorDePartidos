@@ -54,7 +54,8 @@ export type Simulation = {
   real_away_score: number | null
   match_date: string | null
   barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus
-  arbitro_nombre: string | null; factor_arbitro: number | null
+  arbitro_estado: 'confirmado' | 'sin_confirmar'
+  arbitro_nombre: string; arbitro_media_tarjetas: number | null; factor_arbitro: number | null
   xg: { local: number | null; visitante: number | null }
   probabilidades: { local: number | null; empate: number | null; visitante: number | null }
   simulaciones: number | null; tiempo_ejecucion: number | null; fuentes: string[]
@@ -116,7 +117,10 @@ export function parseSimulation(value: unknown): Simulation {
     real_away_score: number(s.real_away_score),
     match_date: text(s.match_date) || null,
     barca, rival, barca_local: s.barca_local, alineacion_estado: status(s.alineacion_estado),
-    arbitro_nombre: text(s.arbitro_nombre) || null, factor_arbitro: number(s.factor_arbitro),
+    arbitro_estado: s.arbitro_estado === 'confirmado' ? 'confirmado' : 'sin_confirmar',
+    arbitro_nombre: text(s.arbitro_nombre) || 'Sin confirmar',
+    arbitro_media_tarjetas: number(s.arbitro_media_tarjetas),
+    factor_arbitro: number(s.factor_arbitro),
     xg: { local: number(xg.local), visitante: number(xg.visitante) },
     probabilidades: { local: probability(probabilities.local), empate: probability(probabilities.empate), visitante: probability(probabilities.visitante) },
     simulaciones: number(s.simulaciones), tiempo_ejecucion: number(s.tiempo_ejecucion),

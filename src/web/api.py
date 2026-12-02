@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+import httpx
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -17,7 +19,8 @@ from main import simular_partido
 from src.analytics.backtest import run_barca_backtest
 from src.analytics.ev_calculator import evaluar_cuotas
 from src.scrapers.cache_manager import CacheManager
-from src.scrapers.football_data import FootballDataClient, normalize_team_name
+from src.scrapers.football_data import FootballDataClient
+from src.scrapers.media_resolver import WIKI_USER_AGENT, MediaResolver
 from src.scrapers.player_stats import PlayerStatsClient
 from src.scrapers.schedule import BarcaScheduleClient
 
@@ -107,9 +110,15 @@ def _gauge_metric(
     return _metric(titulo, p, media=media)
 
 
-def _player_contract_payload(row: Any, line_state: str | None) -> dict[str, Any]:
+def _player_contract_payload(
+    row: Any,
+    line_state: str | None,
+    resolved_headshots: dict[str, str | None] | None = None,
+) -> dict[str, Any]:
     pos = _normalize_pos(row.position)
     pid = str(getattr(row, "athlete_id", "") or row.name)
+    raw_hs = getattr(row, "headshot_url", "") or None
+    hs = resolved_headshots.get(row.name, raw_hs) if resolved_headshots is not None else raw_hs
     mercados = {
         "+0.5 Gol": _metric("+0.5 Gol", row.anytime_scorer_prob, row.anytime_scorer_odds, row.xg_sim_mean),
         "+1.5 Goles": _metric("+1.5 Goles", row.brace_prob, row.brace_odds),
@@ -124,22 +133,28 @@ def _player_contract_payload(row: Any, line_state: str | None) -> dict[str, Any]
         "nombre_corto": _short_name(row.name),
         "jersey": str(getattr(row, "jersey", "") or ""),
         "posicion": pos,
-        "headshot_url": str(getattr(row, "headshot_url", "") or ""),
+        "headshot_url": hs,
         "minutos": round(float(row.expected_minutes), 0),
         "alineacion_estado": line_state,
         "mercados": mercados,
     }
 
 
-def _gk_contract_payload(entry: dict[str, Any], line_state: str | None) -> dict[str, Any]:
+def _gk_contract_payload(
+    entry: dict[str, Any],
+    line_state: str | None,
+    resolved_headshots: dict[str, str | None] | None = None,
+) -> dict[str, Any]:
     pid = str(entry.get("athlete_id") or entry["name"])
+    raw_hs = entry.get("headshot_url") or None
+    hs = resolved_headshots.get(entry["name"], raw_hs) if resolved_headshots is not None else raw_hs
     return {
         "id": pid,
         "nombre": entry["name"],
         "nombre_corto": _short_name(entry["name"]),
         "jersey": str(entry.get("jersey", "") or ""),
         "posicion": "GK",
-        "headshot_url": str(entry.get("headshot_url", "") or ""),
+        "headshot_url": hs,
         "minutos": round(float(entry.get("minutes", 90.0)), 0),
         "alineacion_estado": line_state,
         "mercados": {
@@ -245,10 +260,65 @@ def serve_favicon() -> FileResponse:
     return FileResponse(fav)
 
 
+_ALLOWED_IMAGE_HOSTS = ("espncdn.com", "thesportsdb.com", "wikimedia.org")
+
+
+@app.get("/api/image-proxy", include_in_schema=False)
+def image_proxy(url: str = Query(..., min_length=10)) -> Response:
+    """Allowlisted image proxy for sports CDNs that block direct browser hotlinking."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not any(
+        host == d or host.endswith(f".{d}") for d in _ALLOWED_IMAGE_HOSTS
+    ):
+        raise HTTPException(status_code=403, detail="Image host not allowlisted")
+
+    try:
+        ua = WIKI_USER_AGENT if ("wikimedia.org" in host or "wikipedia.org" in host) else config.DEFAULT_USER_AGENTS[0]
+        with httpx.Client(timeout=5.0, follow_redirects=True) as client:
+            resp = client.get(url, headers={"User-Agent": ua})
+            if resp.status_code != 200:
+                raise HTTPException(status_code=404, detail="Image not found")
+            ctype = resp.headers.get("content-type", "image/png")
+            return Response(
+                content=resp.content,
+                media_type=ctype,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Image proxy error: {exc}") from exc
+
+
 @app.get("/api/schedule")
 def get_schedule(forzar_actualizacion: bool = False) -> dict[str, Any]:
-    client = BarcaScheduleClient(cache=CacheManager())
-    return client.fetch_schedule(force_refresh=forzar_actualizacion)
+    cache = CacheManager()
+    client = BarcaScheduleClient(cache=cache)
+    data = client.fetch_schedule(force_refresh=forzar_actualizacion)
+
+    # Validate competition logos via MediaResolver so broken URLs become None
+    resolver = MediaResolver(cache=cache)
+    comp_logo_cache: dict[str, str | None] = {}
+    for comp in data.get("competitions", []):
+        slug = comp["slug"]
+        resolved = resolver.resolve_competition_logo(slug, comp.get("logo"))
+        comp["logo"] = resolved
+        comp_logo_cache[slug] = resolved
+
+    for lst_key in ("upcoming", "played"):
+        for m in data.get(lst_key, []):
+            m["competition_logo"] = comp_logo_cache.get(m["competition_slug"])
+    if data.get("next_match"):
+        data["next_match"]["competition_logo"] = comp_logo_cache.get(
+            data["next_match"]["competition_slug"]
+        )
+    for blk in data.get("by_competition", {}).values():
+        blk["logo"] = comp_logo_cache.get(blk["slug"])
+        for m in blk.get("upcoming", []) + blk.get("played", []):
+            m["competition_logo"] = comp_logo_cache.get(m["competition_slug"])
+
+    return data
 
 
 @app.get("/api/meta")
@@ -344,10 +414,27 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     rival_name = away if barca_local else home
     alineacion_estado = mi.get("alineacion_estado")
 
+    # Resolve & validate player headshots and club logos (cached 7 days, never 404)
+    resolver = MediaResolver(cache=cache)
+    all_raw_players: list[dict[str, Any]] = []
+    for p in resultados["barca_players"] + resultados.get("rival_players", []):
+        all_raw_players.append({"name": p.name, "headshot_url": getattr(p, "headshot_url", None)})
+    for s in lu.get("starters", []) + lu.get("subs", []) + lu.get("rival_starters", []) + lu.get("rival_subs", []):
+        all_raw_players.append({"name": s["name"], "headshot_url": s.get("headshot_url")})
+    resolved_headshots = resolver.resolve_player_headshots(all_raw_players)
+
+    barca_logo = resolver.resolve_team_logo("Barcelona", mi.get("barca_logo")) or ""
+    rival_logo = resolver.resolve_team_logo(rival_name, mi.get("rival_logo")) or ""
+
     # Build Barcelona Team payload
-    barca_map = {p.name: _player_contract_payload(p, alineacion_estado) for p in resultados["barca_players"]}
+    barca_map = {
+        p.name: _player_contract_payload(p, alineacion_estado, resolved_headshots)
+        for p in resultados["barca_players"]
+    }
     barca_titulares = _sort_starters_gk_to_fwd([
-        barca_map[s["name"]] if s["name"] in barca_map else _gk_contract_payload(s, alineacion_estado)
+        barca_map[s["name"]]
+        if s["name"] in barca_map
+        else _gk_contract_payload(s, alineacion_estado, resolved_headshots)
         for s in lu.get("starters", [])
     ])
     barca_suplentes = [
@@ -361,9 +448,14 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     ]
 
     # Build Rival Team payload
-    rival_map = {p.name: _player_contract_payload(p, alineacion_estado) for p in resultados.get("rival_players", [])}
+    rival_map = {
+        p.name: _player_contract_payload(p, alineacion_estado, resolved_headshots)
+        for p in resultados.get("rival_players", [])
+    }
     rival_titulares = _sort_starters_gk_to_fwd([
-        rival_map[s["name"]] if s["name"] in rival_map else _gk_contract_payload(s, alineacion_estado)
+        rival_map[s["name"]]
+        if s["name"] in rival_map
+        else _gk_contract_payload(s, alineacion_estado, resolved_headshots)
         for s in lu.get("rival_starters", [])
     ])
     rival_suplentes = [
@@ -453,10 +545,11 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     if ds.get("rival_dataset"):
         fuentes.append(f"Dataset Rival: {ds['rival_dataset']}")
 
+    arbitro_estado = mi.get("arbitro_estado", "sin_confirmar")
     arbitro_nombre = (
         mi.get("arbitro_nombre")
-        if mi.get("arbitro_estado") == "confirmado"
-        else None
+        if arbitro_estado == "confirmado" and mi.get("arbitro_nombre")
+        else "Sin confirmar"
     )
 
     return {
@@ -467,10 +560,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         "real_home_score": mi.get("real_home_score"),
         "real_away_score": mi.get("real_away_score"),
         "match_date": mi.get("fecha"),
+        "arbitro_estado": arbitro_estado,
+        "arbitro_nombre": arbitro_nombre,
+        "arbitro_media_tarjetas": None,
         "barca": {
             "id": "Barcelona",
             "nombre": "Barcelona",
-            "logo_url": mi.get("barca_logo", ""),
+            "logo_url": barca_logo,
             "formacion": mi.get("barca_formacion", "4-3-3"),
             "alineacion_estado": alineacion_estado,
             "titulares": barca_titulares,
@@ -480,7 +576,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         "rival": {
             "id": rival_name,
             "nombre": rival_name,
-            "logo_url": mi.get("rival_logo", ""),
+            "logo_url": rival_logo,
             "formacion": mi.get("rival_formacion", "4-4-2"),
             "alineacion_estado": alineacion_estado,
             "titulares": rival_titulares,
@@ -488,10 +584,9 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             "bajas": rival_bajas,
         },
         "barca_local": barca_local,
-        "barca_logo": mi.get("barca_logo", ""),
-        "rival_logo": mi.get("rival_logo", ""),
+        "barca_logo": barca_logo,
+        "rival_logo": rival_logo,
         "alineacion_estado": alineacion_estado,
-        "arbitro_nombre": arbitro_nombre,
         "factor_arbitro": mi.get("factor_arbitro_usado", 1.0),
         "xg": {
             "local": round(meta["expected_goals_home"], 2),

@@ -33,16 +33,39 @@ const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Tiros Puerta', '+1.5 Tiros Puer
 const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
 type Member = { team: Team; player: Player; starter: boolean }
 
-function Image({ src, name, fallback, className = '' }: { src?: string; name: string; fallback: string; className?: string }) {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => setFailed(false), [src])
-  return <span className={`image ${className}`}>{src && !failed ? <img src={src} alt={name} referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : <span aria-label={name}>{fallback}</span>}</span>
+function compShortLabel(slug: string) {
+  if (slug === 'esp.1') return 'LALIGA'
+  if (slug === 'uefa.champions') return 'UCL'
+  if (slug === 'esp.copa_del_rey') return 'COPA'
+  if (slug === 'esp.super_cup') return 'SUPERCOPA'
+  return 'TORNEO'
+}
+function SafeImage({ src, name, fallback, className = '', apiBase = '' }: { src?: string | null; name: string; fallback: string; className?: string; apiBase?: string }) {
+  const [stage, setStage] = useState<'direct' | 'proxy' | 'failed'>('direct')
+  useEffect(() => setStage('direct'), [src])
+  const validSrc = src && src.startsWith('http') ? src : ''
+  if (!validSrc || stage === 'failed') {
+    return <span className={`image ${className}`}><span aria-label={name}>{fallback}</span></span>
+  }
+  const activeUrl = stage === 'direct'
+    ? validSrc
+    : `${apiBase.replace(/\/+$/, '')}/api/image-proxy?url=${encodeURIComponent(validSrc)}`
+  return (
+    <span className={`image ${className}`}>
+      <img
+        src={activeUrl}
+        alt={name}
+        referrerPolicy="no-referrer"
+        onError={() => setStage(s => (s === 'direct' ? 'proxy' : 'failed'))}
+      />
+    </span>
+  )
 }
 function Logo({ team }: { team?: { nombre: string; logo_url: string } }) {
-  return <Image src={team?.logo_url} name={team ? `Escudo de ${team.nombre}` : 'Equipo pendiente'} fallback={team ? initials(team.nombre) : '—'} className="club-logo" />
+  return <SafeImage src={team?.logo_url} name={team ? `Escudo de ${team.nombre}` : 'Equipo pendiente'} fallback={team ? initials(team.nombre) : '—'} className="club-logo" />
 }
 function Portrait({ player, className = '' }: { player: Player; className?: string }) {
-  return <Image src={player.headshot_url} name={player.nombre} fallback={player.jersey || '—'} className={`portrait ${className}`} />
+  return <SafeImage src={player.headshot_url} name={player.nombre} fallback={player.jersey || initials(player.nombre) || '—'} className={`portrait ${className}`} />
 }
 function Status({ state, starter = false }: { state?: LineupStatus; starter?: boolean }) {
   return <span className={`lineup-status ${state || 'unknown'}`}><i />{state === 'confirmada' ? (starter ? 'Titular confirmado' : 'Alineación confirmada') : state === 'probable' ? (starter ? 'Titular probable' : 'Alineación probable') : 'Alineación sin confirmar'}</span>
@@ -90,8 +113,8 @@ export default function App() {
   const [schedule, setSchedule] = useState<ScheduleData | null>(null)
   const [schedTab, setSchedTab] = useState<'upcoming' | 'played'>('upcoming')
   const [schedComp, setSchedComp] = useState<string>('all')
-  const [schedOrder, setSchedOrder] = useState<'chrono' | 'comp'>('chrono')
-  const [schedOpen, setSchedOpen] = useState(true)
+  const [schedOrder, setSchedOrder] = useState<'chrono' | 'comp'>('comp')
+  const [schedDrawerOpen, setSchedDrawerOpen] = useState(false)
   const [activeEventId, setActiveEventId] = useState<string | null>(null)
   const [activeCompSlug, setActiveCompSlug] = useState<string>('esp.1')
   const [data, setData] = useState<Simulation | null>(null)
@@ -185,6 +208,7 @@ export default function App() {
   }
   const simulate = () => simulateMatch()
   const selectScheduleMatch = (m: ScheduleMatch) => {
+    setSchedDrawerOpen(false)
     changeSettings()
     setOpponent(m.rival_name)
     setVenue(m.barca_es_local ? 'local' : 'visitante')
@@ -216,45 +240,84 @@ export default function App() {
         setBase(trimmed); setReload(r => r + 1)
       }}><div><h2>Conexión con el servidor</h2><p>Déjalo vacío para usar la API del mismo dominio. Un servidor externo debe permitir CORS.</p></div><label>URL del backend<input type="url" placeholder="https://tu-servidor" value={baseDraft} onChange={e => setBaseDraft(e.target.value)} /></label><button className="button primary" type="submit" disabled={connecting}>Conectar<Icon name="arrow" /></button></form>}
       {error && <div className="connection-alert" role="alert"><Icon name="info" /><div><strong>No se han podido cargar los datos</strong><p>{error} No se mostrarán resultados sin una respuesta válida del servidor.</p></div><button onClick={() => setConnectionOpen(true)}>Revisar conexión<Icon name="arrow" size={14} /></button></div>}
-      <section className="schedule-card card">
-        <div className="schedule-header">
-          <div className="schedule-title">
-            <span className="mini-bar" />
-            <div>
-              <h2>Calendario Oficial FC Barcelona</h2>
-              <p>Temporada 2026-27 · LaLiga, Champions, Copa y Supercopa</p>
-            </div>
-          </div>
-          <div className="schedule-header-actions">
-            <div className="segmented">
-              <button type="button" className={schedTab === 'upcoming' ? 'active' : ''} onClick={() => setSchedTab('upcoming')}>
-                Próximos ({schedule?.upcoming.length ?? 0})
-              </button>
-              <button type="button" className={schedTab === 'played' ? 'active' : ''} onClick={() => setSchedTab('played')}>
-                Histórico ({schedule?.played.length ?? 0})
-              </button>
-            </div>
-            <div className="segmented">
-              <button type="button" className={schedOrder === 'chrono' ? 'active' : ''} onClick={() => setSchedOrder('chrono')}>Cronológico</button>
-              <button type="button" className={schedOrder === 'comp' ? 'active' : ''} onClick={() => setSchedOrder('comp')}>Por Competición</button>
-            </div>
-            <button type="button" className="button secondary schedule-toggle" onClick={() => setSchedOpen(!schedOpen)}>
-              {schedOpen ? 'Ocultar' : 'Mostrar'}
-            </button>
-          </div>
+      {/* Tira compacta superior de 1 fila + boton Calendario completo */}
+      <section className="schedule-strip-wrap">
+        <div className="schedule-strip">
+          {(() => {
+            const recentPlayed = (schedule?.played || []).slice(0, 2).reverse()
+            const nextThree = (schedule?.upcoming || []).slice(0, 3)
+            const stripMatches = [...recentPlayed, ...nextThree]
+            if (!stripMatches.length) {
+              return <span className="strip-empty">Cargando calendario oficial del FC Barcelona…</span>
+            }
+            return stripMatches.map(m => {
+              const isActive = activeEventId === m.event_id
+              const isNext = schedule?.next_match?.event_id === m.event_id
+              return (
+                <button key={m.event_id} type="button" className={`strip-card ${isNext ? 'is-next' : ''} ${isActive ? 'active' : ''}`} onClick={() => selectScheduleMatch(m)}>
+                  <div className="strip-card-top">
+                    <span className="comp-pill">{compShortLabel(m.competition_slug)}</span>
+                    <span className="strip-date">{formatMadridDate(m.date_iso)}</span>
+                  </div>
+                  <div className="strip-card-teams">
+                    <span className="strip-team">
+                      <SafeImage src={m.home_logo} name={m.home_team} fallback={initials(m.home_team)} className="strip-logo" apiBase={base} />
+                      <span>{m.home_team}</span>
+                    </span>
+                    <strong className="strip-score">
+                      {m.status === 'played' && m.home_score != null && m.away_score != null ? `${m.home_score}-${m.away_score}` : 'vs'}
+                    </strong>
+                    <span className="strip-team away">
+                      <span>{m.away_team}</span>
+                      <SafeImage src={m.away_logo} name={m.away_team} fallback={initials(m.away_team)} className="strip-logo" apiBase={base} />
+                    </span>
+                  </div>
+                </button>
+              )
+            })
+          })()}
         </div>
-        {schedOpen && (
-          <div className="schedule-body">
+        <button type="button" className="button secondary strip-open-btn" onClick={() => setSchedDrawerOpen(true)}>
+          Calendario completo
+        </button>
+      </section>
+
+      {schedDrawerOpen && (
+        <div className="schedule-drawer-backdrop" role="dialog" aria-modal="true" aria-label="Calendario Oficial FC Barcelona" onClick={() => setSchedDrawerOpen(false)}>
+          <div className="schedule-drawer" onClick={e => e.stopPropagation()}>
+            <div className="drawer-header">
+              <div>
+                <h2>Calendario Oficial FC Barcelona</h2>
+                <p>Temporada 2026-27 · LaLiga, Champions League, Copa y Supercopa</p>
+              </div>
+              <button type="button" className="drawer-close" aria-label="Cerrar calendario" onClick={() => setSchedDrawerOpen(false)}>
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+            <div className="drawer-controls">
+              <div className="segmented">
+                <button type="button" className={schedTab === 'upcoming' ? 'active' : ''} onClick={() => setSchedTab('upcoming')}>
+                  Próximos ({schedule?.upcoming.length ?? 0})
+                </button>
+                <button type="button" className={schedTab === 'played' ? 'active' : ''} onClick={() => setSchedTab('played')}>
+                  Histórico ({schedule?.played.length ?? 0})
+                </button>
+              </div>
+              <div className="segmented">
+                <button type="button" className={schedOrder === 'comp' ? 'active' : ''} onClick={() => setSchedOrder('comp')}>Por Competición</button>
+                <button type="button" className={schedOrder === 'chrono' ? 'active' : ''} onClick={() => setSchedOrder('chrono')}>Cronológico</button>
+              </div>
+            </div>
             <div className="comp-pills">
               <button type="button" className={schedComp === 'all' ? 'active' : ''} onClick={() => setSchedComp('all')}>Todas</button>
               {(schedule?.competitions || []).map(c => (
                 <button key={c.slug} type="button" className={schedComp === c.slug ? 'active' : ''} onClick={() => setSchedComp(c.slug)}>
-                  {c.logo && <img src={c.logo} alt={c.name} referrerPolicy="no-referrer" />}
+                  <span className="comp-pill">{compShortLabel(c.slug)}</span>
                   {c.name}
                 </button>
               ))}
             </div>
-            <div className="schedule-list">
+            <div className="drawer-list">
               {(() => {
                 const rawList = schedTab === 'upcoming' ? (schedule?.upcoming || []) : (schedule?.played || [])
                 const filtered = schedComp === 'all' ? rawList : rawList.filter(m => m.competition_slug === schedComp)
@@ -269,14 +332,14 @@ export default function App() {
                       <div className="sched-meta">
                         <span className="sched-date">{formatMadridDate(m.date_iso)}</span>
                         <span className="sched-comp">
-                          {m.competition_logo && <img src={m.competition_logo} alt={m.competition_name} referrerPolicy="no-referrer" />}
-                          {m.competition_name} · {m.round_label}
+                          <span className="comp-pill">{compShortLabel(m.competition_slug)}</span>
+                          {m.round_label}
                         </span>
                       </div>
                       <div className="sched-teams">
                         <span className="sched-team home">
                           <span>{m.home_team}</span>
-                          <Image src={m.home_logo} name={m.home_team} fallback={initials(m.home_team)} className="sched-logo" />
+                          <SafeImage src={m.home_logo} name={m.home_team} fallback={initials(m.home_team)} className="sched-logo" apiBase={base} />
                         </span>
                         <span className="sched-center">
                           {m.status === 'played' && m.home_score != null && m.away_score != null ? (
@@ -289,7 +352,7 @@ export default function App() {
                           )}
                         </span>
                         <span className="sched-team away">
-                          <Image src={m.away_logo} name={m.away_team} fallback={initials(m.away_team)} className="sched-logo" />
+                          <SafeImage src={m.away_logo} name={m.away_team} fallback={initials(m.away_team)} className="sched-logo" apiBase={base} />
                           <span>{m.away_team}</span>
                         </span>
                       </div>
@@ -307,7 +370,7 @@ export default function App() {
                     return (
                       <div key={c.slug} className="sched-comp-group">
                         <div className="sched-comp-header">
-                          {c.logo && <img src={c.logo} alt={c.name} referrerPolicy="no-referrer" />}
+                          <span className="comp-pill">{compShortLabel(c.slug)}</span>
                           <span>{c.name}</span>
                           <small>{group.length} partidos</small>
                         </div>
@@ -320,8 +383,8 @@ export default function App() {
               })()}
             </div>
           </div>
-        )}
-      </section>
+        </div>
+      )}
 
       <section className="top-section">
         <div className="controls card">
@@ -336,7 +399,7 @@ export default function App() {
           <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
           <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
           <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
-          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span>{data?.arbitro_nombre ? `Árbitro: ${data.arbitro_nombre}` : 'Árbitro sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
+          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span className={`ref-chip ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`}><i />Árbitro: {data?.arbitro_nombre || 'Sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
         </div>
       </section>
 

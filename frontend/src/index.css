@@ -82,3 +82,40 @@ select { width: 100%; height: 38px; padding: 0 25px 0 10px; background: #202020;
   .sched-teams { justify-content: center; }
   .sched-badge-col { justify-content: flex-start; }
 }
+
+/* Compact 1-Row Schedule Strip & Drawer Modal */
+.schedule-strip-wrap { display: flex; align-items: center; gap: 10px; }
+.schedule-strip { flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
+.schedule-strip::-webkit-scrollbar { display: none; }
+.strip-empty { font-size: 11px; color: var(--muted); padding: 14px 8px; }
+.strip-card { flex: 0 0 218px; height: 64px; padding: 8px 10px; border-radius: 10px; border: 1px solid #242424; background: #141414; color: #F4F4F5; display: flex; flex-direction: column; justify-content: space-between; cursor: pointer; text-align: left; transition: border-color 0.15s ease, background 0.15s ease; }
+.strip-card:hover { border-color: #3A3A3A; background: #1A1A1A; }
+.strip-card.is-next { border-color: rgba(34, 197, 94, 0.65); }
+.strip-card.active { border-color: var(--green); background: rgba(34, 197, 94, 0.10); }
+.strip-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.comp-pill { font-size: 8px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 6px; border-radius: 4px; background: #222222; color: #D4D4D8; border: 1px solid #303030; }
+.strip-date { font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.strip-card-teams { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; font-weight: 500; }
+.strip-team { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+.strip-team.away { justify-content: flex-end; text-align: right; }
+.strip-team > span:not(.image) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip-logo { width: 15px; height: 15px; font-size: 6px; }
+.strip-score { font-size: 11px; font-weight: 700; color: #FFFFFF; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.strip-open-btn { flex-shrink: 0; height: 64px; padding: 0 14px; border-radius: 10px; }
+
+.schedule-drawer-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.72); display: flex; justify-content: flex-end; }
+.schedule-drawer { width: min(560px, 100vw); height: 100%; background: #121212; border-left: 1px solid #262626; padding: 20px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+.drawer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.drawer-header h2 { font-size: 16px; font-weight: 600; color: #F4F4F5; }
+.drawer-header p { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.drawer-close { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #2A2A2A; background: #1A1A1A; color: #E4E4E7; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.drawer-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.drawer-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
+
+.ref-chip { display: inline-flex; align-items: center; gap: 6px; }
+.ref-chip i { width: 6px; height: 6px; border-radius: 999px; background: #71717A; display: inline-block; }
+.ref-chip.confirmed i { background: var(--green); }
+@media (max-width: 640px) {
+  .schedule-strip-wrap { flex-direction: column; align-items: stretch; }
+  .strip-open-btn { height: 38px; }
+}
