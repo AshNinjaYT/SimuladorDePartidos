@@ -124,7 +124,7 @@ function positions(team: Team, isAway: boolean, both: boolean) {
       const count = peers.length
       const preset = X_SLOTS[count]
       const baseX = preset ? preset[colIdx] : (count <= 1 ? 50 : 13 + (colIdx * 74) / (count - 1))
-      const x = isAway ? 100 - baseX : baseX
+      const x = (both && !isAway) ? 100 - baseX : baseX
 
       let y: number
       if (!both) {
@@ -154,7 +154,7 @@ function positions(team: Team, isAway: boolean, both: boolean) {
           const colIdx = index - preceding
           const preset = X_SLOTS[count]
           const baseX = preset ? preset[colIdx] : (count === 1 ? 50 : 13 + (colIdx * 74) / (count - 1))
-          const x = isAway ? 100 - baseX : baseX
+          const x = (both && !isAway) ? 100 - baseX : baseX
           const numLines = rows.length
           let y: number
           if (!both) y = 10 + (row / (numLines - 1)) * 78
@@ -167,7 +167,7 @@ function positions(team: Team, isAway: boolean, both: boolean) {
     }
     const row = Math.floor(index / 4), count = Math.min(4, team.titulares.length - row * 4)
     const baseX = count === 1 ? 50 : 13 + ((index % 4) * 74) / (count - 1)
-    const x = isAway ? 100 - baseX : baseX
+    const x = (both && !isAway) ? 100 - baseX : baseX
     const y = both ? (isAway ? 94 - row * 12 : 6 + row * 12) : 10 + row * 24
     return { player, x, y }
   })
