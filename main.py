@@ -242,6 +242,7 @@ def simular_partido(
         "real_away_score": match_ctx.real_away_score,
         "arbitro_estado": match_ctx.arbitro_estado,
         "arbitro_nombre": match_ctx.arbitro_nombre,
+        "arbitro_fuente": match_ctx.arbitro_fuente,
         "factor_arbitro_usado": referee_factor,
         "alineacion_estado": match_ctx.alineacion_estado,
         "barca_logo": match_ctx.barca_lineup.logo_url,

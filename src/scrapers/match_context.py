@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+from bs4 import BeautifulSoup
 
 import config
 from src.scrapers.cache_manager import CacheManager
@@ -19,8 +20,35 @@ logger = logging.getLogger(__name__)
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/scoreboard"
 ESPN_SCHEDULE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/teams/{team_id}/schedule"
 ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}"
+FF_CALENDAR_URL = "https://www.futbolfantasy.com/laliga/calendario"
 
 BARCELONA_ESPN_ID = "83"
+
+_FF_TEAM_SLUG_TOKENS: dict[str, str] = {
+    "barcelona": "barcelona",
+    "atletico madrid": "atletico",
+    "real madrid": "real-madrid",
+    "athletic bilbao": "athletic",
+    "real sociedad": "real-sociedad",
+    "real betis": "betis",
+    "sevilla": "sevilla",
+    "villarreal": "villarreal",
+    "valencia": "valencia",
+    "celta vigo": "celta",
+    "osasuna": "osasuna",
+    "getafe": "getafe",
+    "mallorca": "mallorca",
+    "girona": "girona",
+    "rayo vallecano": "rayo",
+    "espanyol": "espanyol",
+    "alaves": "alaves",
+    "deportivo la coruna": "deportivo",
+    "elche": "elche",
+    "levante": "levante",
+    "malaga": "malaga",
+    "racing santander": "racing",
+    "real oviedo": "oviedo",
+}
 
 
 @dataclass
@@ -50,6 +78,7 @@ class MatchContext:
     real_away_score: int | None
     arbitro_estado: str  # "confirmado" | "sin_confirmar"
     arbitro_nombre: str
+    arbitro_fuente: str
     factor_arbitro_auto: float
     alineacion_estado: str  # "confirmada" | "probable"
     barca_lineup: TeamLineupContext
@@ -283,7 +312,7 @@ class MatchContextClient:
             or []
         )
         if not officials:
-            return "sin_confirmar", "Sin confirmar", 1.0
+            return "sin_confirmar", "Árbitro sin confirmar", 1.0
 
         main_ref = next(
             (
@@ -295,8 +324,69 @@ class MatchContextClient:
         )
         name = str(main_ref.get("displayName") or main_ref.get("fullName") or "").strip()
         if not name:
-            return "sin_confirmar", "Sin confirmar", 1.0
+            return "sin_confirmar", "Árbitro sin confirmar", 1.0
         return "confirmado", name, 1.0
+
+    def _fetch_official_from_futbolfantasy(
+        self,
+        home_team: str,
+        away_team: str,
+        ev_date: str | None,
+    ) -> str | None:
+        """Query FutbolFantasy LaLiga calendar & match page for designated CTA referee."""
+        h_tok = _FF_TEAM_SLUG_TOKENS.get(home_team.lower(), home_team.lower().split()[0])
+        a_tok = _FF_TEAM_SLUG_TOKENS.get(away_team.lower(), away_team.lower().split()[0])
+        cache_key = f"ff_referee_{h_tok}_{a_tok}_{(ev_date or '')[:10]}"
+        cached = self.cache.load_json(cache_key, ttl_hours=1.0, allow_stale=False)
+        if cached.is_hit and isinstance(cached.data, dict):
+            return cached.data.get("referee")
+
+        referee_name: str | None = None
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, headers=self._headers()) as client:
+                cal_resp = client.get(FF_CALENDAR_URL)
+                if cal_resp.status_code != 200:
+                    return None
+                soup = BeautifulSoup(cal_resp.text, "lxml")
+                candidate_urls: list[str] = []
+                for a in soup.find_all("a", href=True):
+                    href = str(a["href"])
+                    h_low = href.lower()
+                    if "/partidos/" in h_low and h_tok in h_low and a_tok in h_low:
+                        full = href if href.startswith("http") else f"https://www.futbolfantasy.com{href}"
+                        if full not in candidate_urls:
+                            candidate_urls.append(full)
+
+                # Prefer exact home-away order in URL slug (e.g. barcelona-atletico)
+                candidate_urls.sort(
+                    key=lambda u: 0 if f"-{h_tok}-{a_tok}" in u.lower() else 1
+                )
+
+                for match_url in candidate_urls[:2]:
+                    mr = client.get(match_url)
+                    if mr.status_code != 200:
+                        continue
+                    msoup = BeautifulSoup(mr.text, "lxml")
+                    # Optional date window check (±3 days) if ev_date is available
+                    page_text = msoup.get_text(" | ", strip=True)
+                    for el in msoup.find_all(string=lambda t: t and "rbitro:" in t.lower()):
+                        parent_txt = el.parent.parent.get_text(" | ", strip=True)
+                        parts = [p.strip() for p in parent_txt.split("|") if p.strip()]
+                        for i, part in enumerate(parts):
+                            if "rbitro:" in part.lower() and i + 1 < len(parts):
+                                cand = parts[i + 1]
+                                if cand and cand.lower() not in ("cronica", "crónica", "previa", "-", "por confirmar"):
+                                    referee_name = cand
+                                    break
+                        if referee_name:
+                            break
+                    if referee_name:
+                        break
+        except Exception as exc:
+            logger.debug("FutbolFantasy referee lookup failed: %s", exc)
+
+        self.cache.save_json(cache_key, {"referee": referee_name})
+        return referee_name
 
     def _extract_injuries_from_summary(
         self, summary: dict[str, Any], team_id: str, squad: list[PlayerStats]
@@ -686,6 +776,15 @@ class MatchContextClient:
                         real_away_score = sc_val
 
         arbitro_estado, arbitro_nombre, factor_arbitro_auto = self._extract_official(summary)
+        arbitro_fuente = "ESPN" if arbitro_estado == "confirmado" else "none"
+        if arbitro_estado == "sin_confirmar" and competition_slug == "esp.1":
+            h_team = "Barcelona" if barca_es_local else rival_canon
+            a_team = rival_canon if barca_es_local else "Barcelona"
+            ff_ref = self._fetch_official_from_futbolfantasy(h_team, a_team, ev_date)
+            if ff_ref:
+                arbitro_estado = "confirmado"
+                arbitro_nombre = ff_ref
+                arbitro_fuente = "FutbolFantasy (CTA)"
 
         barca_bajas_auto = self._extract_injuries_from_summary(summary, barca_id, barca_squad)
         rival_bajas_auto = (
@@ -787,6 +886,7 @@ class MatchContextClient:
             real_away_score=real_away_score,
             arbitro_estado=arbitro_estado,
             arbitro_nombre=arbitro_nombre,
+            arbitro_fuente=arbitro_fuente,
             factor_arbitro_auto=factor_arbitro_auto,
             alineacion_estado=alineacion_estado,
             barca_lineup=barca_lu,

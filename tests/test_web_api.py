@@ -112,7 +112,7 @@ def test_match_context_referee_and_confirmed_vs_probable() -> None:
     ctx_client = MatchContextClient()
     estado, nombre, factor = ctx_client._extract_official({})
     assert estado == "sin_confirmar"
-    assert nombre == "Sin confirmar"
+    assert nombre == "Árbitro sin confirmar"
     assert factor == 1.0
 
     estado2, nombre2, _ = ctx_client._extract_official(
@@ -124,13 +124,26 @@ def test_match_context_referee_and_confirmed_vs_probable() -> None:
 
 def test_media_resolver_and_image_proxy(tmp_path: Path) -> None:
     from src.scrapers.cache_manager import CacheManager
-    from src.scrapers.media_resolver import MediaResolver
+    from src.scrapers.media_resolver import MediaResolver, match_player_name_strict
+
+    # Strict matching prevents surname collisions
+    assert match_player_name_strict("Eric García", "Eric García") is True
+    assert match_player_name_strict("Eric García", "Joan García") is False
+    assert match_player_name_strict("Giuliano Simeone", "Giovanni Simeone") is False
+    assert match_player_name_strict("Fermín López", "Fermín López") is True
+    assert match_player_name_strict("Gerard Martín", "Álvaro Martín") is False
 
     cm = CacheManager(cache_dir=tmp_path)
-    cm.save_json("media_cache", {"player:pedri": "https://a.espncdn.com/i/headshots/soccer/players/full/302213.png"})
+    cm.save_json(
+        "media_cache_v2",
+        {
+            "schema_version": 2,
+            "player_v2:barcelona:pedri": "https://media.futbolfantasy.com/thumb/150x150/pedri.png",
+        },
+    )
     resolver = MediaResolver(cache=cm)
-    res = resolver.resolve_player_headshots([{"name": "Pedri", "headshot_url": None}])
-    assert res["Pedri"] == "https://a.espncdn.com/i/headshots/soccer/players/full/302213.png"
+    res = resolver.resolve_player_headshots([{"name": "Pedri", "headshot_url": None}], team_name="Barcelona")
+    assert res["Pedri"] == "https://media.futbolfantasy.com/thumb/150x150/pedri.png"
 
     # Disallowed host must return 403
     bad_proxy = client.get("/api/image-proxy?url=https://evil.example.com/a.png")

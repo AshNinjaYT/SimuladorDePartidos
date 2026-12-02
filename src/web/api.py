@@ -20,7 +20,7 @@ from src.analytics.backtest import run_barca_backtest
 from src.analytics.ev_calculator import evaluar_cuotas
 from src.scrapers.cache_manager import CacheManager
 from src.scrapers.football_data import FootballDataClient
-from src.scrapers.media_resolver import WIKI_USER_AGENT, MediaResolver
+from src.scrapers.media_resolver import MediaResolver
 from src.scrapers.player_stats import PlayerStatsClient
 from src.scrapers.schedule import BarcaScheduleClient
 
@@ -260,7 +260,7 @@ def serve_favicon() -> FileResponse:
     return FileResponse(fav)
 
 
-_ALLOWED_IMAGE_HOSTS = ("espncdn.com", "thesportsdb.com", "wikimedia.org")
+_ALLOWED_IMAGE_HOSTS = ("espncdn.com", "thesportsdb.com", "futbolfantasy.com", "media.futbolfantasy.com")
 
 
 @app.get("/api/image-proxy", include_in_schema=False)
@@ -274,9 +274,8 @@ def image_proxy(url: str = Query(..., min_length=10)) -> Response:
         raise HTTPException(status_code=403, detail="Image host not allowlisted")
 
     try:
-        ua = WIKI_USER_AGENT if ("wikimedia.org" in host or "wikipedia.org" in host) else config.DEFAULT_USER_AGENTS[0]
         with httpx.Client(timeout=5.0, follow_redirects=True) as client:
-            resp = client.get(url, headers={"User-Agent": ua})
+            resp = client.get(url, headers={"User-Agent": config.DEFAULT_USER_AGENTS[0]})
             if resp.status_code != 200:
                 raise HTTPException(status_code=404, detail="Image not found")
             ctype = resp.headers.get("content-type", "image/png")
@@ -414,27 +413,37 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     rival_name = away if barca_local else home
     alineacion_estado = mi.get("alineacion_estado")
 
-    # Resolve & validate player headshots and club logos (cached 7 days, never 404)
+    # Resolve & validate current-kit player headshots scoped strictly to each club
     resolver = MediaResolver(cache=cache)
-    all_raw_players: list[dict[str, Any]] = []
-    for p in resultados["barca_players"] + resultados.get("rival_players", []):
-        all_raw_players.append({"name": p.name, "headshot_url": getattr(p, "headshot_url", None)})
-    for s in lu.get("starters", []) + lu.get("subs", []) + lu.get("rival_starters", []) + lu.get("rival_subs", []):
-        all_raw_players.append({"name": s["name"], "headshot_url": s.get("headshot_url")})
-    resolved_headshots = resolver.resolve_player_headshots(all_raw_players)
+    barca_raw = [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p in resultados["barca_players"]
+    ] + [
+        {"name": s["name"], "headshot_url": s.get("headshot_url")}
+        for s in lu.get("starters", []) + lu.get("subs", [])
+    ]
+    rival_raw = [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p in resultados.get("rival_players", [])
+    ] + [
+        {"name": s["name"], "headshot_url": s.get("headshot_url")}
+        for s in lu.get("rival_starters", []) + lu.get("rival_subs", [])
+    ]
+    barca_headshots = resolver.resolve_player_headshots(barca_raw, team_name="Barcelona")
+    rival_headshots = resolver.resolve_player_headshots(rival_raw, team_name=rival_name)
 
     barca_logo = resolver.resolve_team_logo("Barcelona", mi.get("barca_logo")) or ""
     rival_logo = resolver.resolve_team_logo(rival_name, mi.get("rival_logo")) or ""
 
     # Build Barcelona Team payload
     barca_map = {
-        p.name: _player_contract_payload(p, alineacion_estado, resolved_headshots)
+        p.name: _player_contract_payload(p, alineacion_estado, barca_headshots)
         for p in resultados["barca_players"]
     }
     barca_titulares = _sort_starters_gk_to_fwd([
         barca_map[s["name"]]
         if s["name"] in barca_map
-        else _gk_contract_payload(s, alineacion_estado, resolved_headshots)
+        else _gk_contract_payload(s, alineacion_estado, barca_headshots)
         for s in lu.get("starters", [])
     ])
     barca_suplentes = [
@@ -449,13 +458,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
 
     # Build Rival Team payload
     rival_map = {
-        p.name: _player_contract_payload(p, alineacion_estado, resolved_headshots)
+        p.name: _player_contract_payload(p, alineacion_estado, rival_headshots)
         for p in resultados.get("rival_players", [])
     }
     rival_titulares = _sort_starters_gk_to_fwd([
         rival_map[s["name"]]
         if s["name"] in rival_map
-        else _gk_contract_payload(s, alineacion_estado, resolved_headshots)
+        else _gk_contract_payload(s, alineacion_estado, rival_headshots)
         for s in lu.get("rival_starters", [])
     ])
     rival_suplentes = [
@@ -549,8 +558,12 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     arbitro_nombre = (
         mi.get("arbitro_nombre")
         if arbitro_estado == "confirmado" and mi.get("arbitro_nombre")
-        else "Sin confirmar"
+        else "Árbitro sin confirmar"
     )
+    arbitro_fuente = mi.get("arbitro_fuente", "none")
+
+    if arbitro_estado == "confirmado":
+        fuentes.append(f"Árbitro ({arbitro_fuente}): {arbitro_nombre}")
 
     return {
         "event_id": mi.get("event_id"),
@@ -562,6 +575,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         "match_date": mi.get("fecha"),
         "arbitro_estado": arbitro_estado,
         "arbitro_nombre": arbitro_nombre,
+        "arbitro_fuente": arbitro_fuente,
         "arbitro_media_tarjetas": None,
         "barca": {
             "id": "Barcelona",

@@ -111,10 +111,11 @@ export default function App() {
   const [connectionOpen, setConnectionOpen] = useState(false)
   const [meta, setMeta] = useState<Meta | null>(null)
   const [schedule, setSchedule] = useState<ScheduleData | null>(null)
-  const [schedTab, setSchedTab] = useState<'upcoming' | 'played'>('upcoming')
+  const [schedTab, setSchedTab] = useState<'all' | 'upcoming' | 'played'>('all')
   const [schedComp, setSchedComp] = useState<string>('all')
-  const [schedOrder, setSchedOrder] = useState<'chrono' | 'comp'>('comp')
+  const [schedOrder, setSchedOrder] = useState<'chrono' | 'comp'>('chrono')
   const [schedDrawerOpen, setSchedDrawerOpen] = useState(false)
+  const nextMatchRowRef = useRef<HTMLButtonElement | null>(null)
   const [activeEventId, setActiveEventId] = useState<string | null>(null)
   const [activeCompSlug, setActiveCompSlug] = useState<string>('esp.1')
   const [data, setData] = useState<Simulation | null>(null)
@@ -171,6 +172,14 @@ export default function App() {
     return () => { connectGeneration.current++ }
   }, [base, reload])
   useEffect(() => { if (toast) { const timeout = setTimeout(() => setToast(''), 2500); return () => clearTimeout(timeout) } }, [toast])
+  useEffect(() => {
+    if (schedDrawerOpen && nextMatchRowRef.current) {
+      const id = setTimeout(() => {
+        nextMatchRowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }, 40)
+      return () => clearTimeout(id)
+    }
+  }, [schedDrawerOpen, schedTab, schedComp, schedOrder])
   const members: Member[] = data ? [data.barca, data.rival].flatMap(team => [...team.titulares.map(player => ({ team, player, starter: true })), ...team.suplentes.map(player => ({ team, player, starter: false }))]) : []
   const detail = members.find(m => playerKey(m.team, m.player) === selected)
   const home = data ? data.barca_local ? data.barca : data.rival : undefined
@@ -296,16 +305,19 @@ export default function App() {
             </div>
             <div className="drawer-controls">
               <div className="segmented">
+                <button type="button" className={schedTab === 'all' ? 'active' : ''} onClick={() => setSchedTab('all')}>
+                  Todos ({(schedule?.played.length ?? 0) + (schedule?.upcoming.length ?? 0)})
+                </button>
                 <button type="button" className={schedTab === 'upcoming' ? 'active' : ''} onClick={() => setSchedTab('upcoming')}>
                   Próximos ({schedule?.upcoming.length ?? 0})
                 </button>
                 <button type="button" className={schedTab === 'played' ? 'active' : ''} onClick={() => setSchedTab('played')}>
-                  Histórico ({schedule?.played.length ?? 0})
+                  Disputados ({schedule?.played.length ?? 0})
                 </button>
               </div>
               <div className="segmented">
-                <button type="button" className={schedOrder === 'comp' ? 'active' : ''} onClick={() => setSchedOrder('comp')}>Por Competición</button>
                 <button type="button" className={schedOrder === 'chrono' ? 'active' : ''} onClick={() => setSchedOrder('chrono')}>Cronológico</button>
+                <button type="button" className={schedOrder === 'comp' ? 'active' : ''} onClick={() => setSchedOrder('comp')}>Por Competición</button>
               </div>
             </div>
             <div className="comp-pills">
@@ -319,7 +331,12 @@ export default function App() {
             </div>
             <div className="drawer-list">
               {(() => {
-                const rawList = schedTab === 'upcoming' ? (schedule?.upcoming || []) : (schedule?.played || [])
+                const allChrono = [...(schedule?.played || []), ...(schedule?.upcoming || [])].sort((a, b) => a.date_iso.localeCompare(b.date_iso))
+                const rawList = schedTab === 'all'
+                  ? allChrono
+                  : schedTab === 'upcoming'
+                    ? (schedule?.upcoming || [])
+                    : (schedule?.played || [])
                 const filtered = schedComp === 'all' ? rawList : rawList.filter(m => m.competition_slug === schedComp)
                 if (!filtered.length) return <div className="schedule-empty">No hay partidos registrados para este filtro.</div>
 
@@ -328,7 +345,7 @@ export default function App() {
                   const isNext = schedule?.next_match?.event_id === m.event_id
                   const resLabel = m.barca_result === 'W' ? 'V' : m.barca_result === 'D' ? 'E' : m.barca_result === 'L' ? 'D' : ''
                   return (
-                    <button key={m.event_id} type="button" className={`schedule-row ${isActive ? 'active' : ''}`} onClick={() => selectScheduleMatch(m)}>
+                    <button key={m.event_id} ref={isNext ? nextMatchRowRef : undefined} type="button" className={`schedule-row ${isNext ? 'is-next' : ''} ${isActive ? 'active' : ''}`} onClick={() => selectScheduleMatch(m)}>
                       <div className="sched-meta">
                         <span className="sched-date">{formatMadridDate(m.date_iso)}</span>
                         <span className="sched-comp">
@@ -399,7 +416,7 @@ export default function App() {
           <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
           <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
           <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
-          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span className={`ref-chip ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`}><i />Árbitro: {data?.arbitro_nombre || 'Sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
+          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span className={`ref-chip ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`}><i />{data?.arbitro_estado === 'confirmado' ? `Árbitro: ${data.arbitro_nombre}` : 'Árbitro sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
         </div>
       </section>
 
