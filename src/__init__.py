@@ -1,0 +1,1 @@
+"""Barca Match Simulator package."""
