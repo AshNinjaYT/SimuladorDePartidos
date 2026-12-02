@@ -445,3 +445,21 @@ def test_lineup_invariants_and_corrupted_formation_repair() -> None:
     data = r.json()
     _assert_team_lineup_invariants(data["barca"])
     _assert_team_lineup_invariants(data["rival"])
+
+
+def test_simulate_real_json_has_short_name_line_index_slot_ratio() -> None:
+    r = client.post(
+        "/api/simulate",
+        json={"rival_id": "Atletico Madrid", "barca_local": True, "simulaciones": 5_000},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    for team_key in ("barca", "rival"):
+        titulares = data[team_key]["titulares"]
+        assert len(titulares) == 11
+        for p in titulares:
+            assert isinstance(p.get("short_name"), str) and p["short_name"].strip()
+            assert p["short_name"] != "Normand"
+            assert isinstance(p.get("line_index"), int)
+            assert isinstance(p.get("slot_ratio"), (int, float))
+            assert 0.0 <= float(p["slot_ratio"]) <= 1.0
