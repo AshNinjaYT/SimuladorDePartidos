@@ -381,3 +381,67 @@ def test_tactical_slots_and_short_names() -> None:
     assert format_short_name("Robin Le Normand", team) == "Le Normand"
     assert format_short_name("Frenkie de Jong", team) == "de Jong"
     assert format_short_name("Lee Kang-In", team) == "Lee Kang-In"
+
+
+def _assert_team_lineup_invariants(team_payload: dict[str, Any]) -> None:
+    titulares = team_payload["titulares"]
+    assert len(titulares) == 11, f"{team_payload['nombre']} starters={len(titulares)}"
+    names = [p["nombre"] for p in titulares]
+    assert len(set(names)) == 11, f"Duplicate starters in {team_payload['nombre']}: {names}"
+    gks = [p for p in titulares if p["line_index"] == 0]
+    assert len(gks) == 1, f"Expected 1 GK at line_index=0, got {len(gks)}"
+
+    formacion = team_payload["formacion"]
+    digits = [int(x) for x in formacion.split("-") if x.isdigit()]
+    assert sum(digits) == 10, f"Invalid formation {formacion} (sum={sum(digits)})"
+
+    counts: dict[int, int] = {}
+    for p in titulares:
+        li = p["line_index"]
+        if li >= 1:
+            counts[li] = counts.get(li, 0) + 1
+    actual_counts = [counts[li] for li in sorted(counts)]
+    assert actual_counts == digits, f"Formation {formacion} != line_index counts {actual_counts}"
+
+
+def test_lineup_invariants_and_corrupted_formation_repair() -> None:
+    from src.scrapers.match_context import _validate_and_sync_lineup
+    from src.scrapers.player_stats import PlayerStats
+
+    def _mk(name: str, pos: str) -> PlayerStats:
+        return PlayerStats(
+            name=name, position=pos, team="Barcelona", appearances=10, starts=10,
+            sub_ins=0, minutes=900, goals=0, assists=0, xg=1.0, xa=1.0, shots=0, shots_on_target=0,
+            fouls_committed=0, yellow_cards=0, red_cards=0,
+            xg_per_90=0.1, xa_per_90=0.1, shots_per_90=0.5, sot_per_90=0.2,
+            fouls_per_90=0.5, yellow_per_90=0.1,
+        )
+
+    starters = [(_mk("GK", "G"), 90.0)] + [(_mk(f"D{i}", "D"), 90.0) for i in range(4)] + [
+        (_mk(f"M{i}", "M"), 85.0) for i in range(3)
+    ] + [(_mk(f"F{i}", "F"), 85.0) for i in range(3)]
+    slots = {
+        "GK": {"formation_place": 1, "tactical_role": "GK", "line_index": 0, "slot_ratio": 0.5},
+        "D0": {"formation_place": 3, "tactical_role": "LB", "line_index": 1, "slot_ratio": 0.08},
+        "D1": {"formation_place": 6, "tactical_role": "LCB", "line_index": 1, "slot_ratio": 0.36},
+        "D2": {"formation_place": 5, "tactical_role": "RCB", "line_index": 1, "slot_ratio": 0.64},
+        "D3": {"formation_place": 2, "tactical_role": "RB", "line_index": 1, "slot_ratio": 0.92},
+        "M0": {"formation_place": 8, "tactical_role": "LCM", "line_index": 2, "slot_ratio": 0.2},
+        "M1": {"formation_place": 4, "tactical_role": "CDM", "line_index": 2, "slot_ratio": 0.5},
+        "M2": {"formation_place": 10, "tactical_role": "RCM", "line_index": 2, "slot_ratio": 0.8},
+        "F0": {"formation_place": 11, "tactical_role": "LW", "line_index": 3, "slot_ratio": 0.14},
+        "F1": {"formation_place": 9, "tactical_role": "ST", "line_index": 3, "slot_ratio": 0.5},
+        "F2": {"formation_place": 7, "tactical_role": "RW", "line_index": 3, "slot_ratio": 0.86},
+    }
+    ordered, _, fixed_fmt = _validate_and_sync_lineup(starters + [(_mk("D0", "D"), 90.0)], slots, "4-3-3-2")
+    assert len(ordered) == 11
+    assert fixed_fmt == "4-3-3"
+
+    r = client.post(
+        "/api/simulate",
+        json={"rival_id": "Atletico Madrid", "barca_local": True, "simulaciones": 5_000},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    _assert_team_lineup_invariants(data["barca"])
+    _assert_team_lineup_invariants(data["rival"])

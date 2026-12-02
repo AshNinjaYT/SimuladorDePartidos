@@ -231,6 +231,85 @@ def resolve_tactical_slot(
     return 2, 0.50, "CM"
 
 
+def _is_valid_formation_str(formation: str) -> bool:
+    parts = [p.strip() for p in (formation or "").split("-") if p.strip()]
+    if len(parts) < 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
+        return False
+    return sum(int(p) for p in parts) == 10
+
+
+def _validate_and_sync_lineup(
+    starters: list[tuple[PlayerStats, float]],
+    tactical_slots: dict[str, dict[str, Any]],
+    declared_formation: str,
+) -> tuple[list[tuple[PlayerStats, float]], dict[str, dict[str, Any]], str]:
+    """Ensure <=11 unique starters, valid tactical_slots, and formation summing to 10 matching line_index counts."""
+    deduped: list[tuple[PlayerStats, float]] = []
+    seen: set[str] = set()
+    for p, mins in starters:
+        if p.name in seen:
+            continue
+        seen.add(p.name)
+        deduped.append((p, mins))
+        if len(deduped) == 11:
+            break
+
+    base_fmt = declared_formation.strip() if _is_valid_formation_str(declared_formation) else "4-3-3"
+
+    # Ensure every starter has a tactical slot, with exactly 1 GK at line_index=0
+    gk_assigned = False
+    for p, _ in deduped:
+        slot = tactical_slots.get(p.name)
+        if slot is None:
+            li, sr, role = resolve_tactical_slot(base_fmt, None, p.position)
+            slot = {
+                "formation_place": None,
+                "tactical_role": role,
+                "line_index": li,
+                "slot_ratio": sr,
+            }
+            tactical_slots[p.name] = slot
+
+        if p.position == "G" and not gk_assigned:
+            slot["line_index"] = 0
+            slot["slot_ratio"] = 0.50
+            slot["tactical_role"] = "GK"
+            gk_assigned = True
+        elif slot.get("line_index", 2) == 0:
+            if not gk_assigned:
+                slot["slot_ratio"] = 0.50
+                gk_assigned = True
+            else:
+                slot["line_index"] = 1
+
+    # Re-index outfield lines consecutively starting at 1 and derive formation string
+    outfield_lines = sorted({int(tactical_slots[p.name]["line_index"]) for p, _ in deduped if tactical_slots[p.name]["line_index"] >= 1})
+    line_remap = {old_li: idx + 1 for idx, old_li in enumerate(outfield_lines)}
+    counts_by_line: dict[int, int] = {}
+    for p, _ in deduped:
+        li = int(tactical_slots[p.name]["line_index"])
+        if li >= 1:
+            new_li = line_remap[li]
+            tactical_slots[p.name]["line_index"] = new_li
+            counts_by_line[new_li] = counts_by_line.get(new_li, 0) + 1
+
+    ordered = sorted(
+        deduped,
+        key=lambda item: (
+            int(tactical_slots[item[0].name]["line_index"]),
+            float(tactical_slots[item[0].name]["slot_ratio"]),
+        ),
+    )
+
+    outfield_counts = [counts_by_line[li] for li in sorted(counts_by_line)]
+    if sum(outfield_counts) == 10 and len(outfield_counts) >= 2:
+        computed_fmt = "-".join(str(c) for c in outfield_counts)
+    else:
+        computed_fmt = base_fmt
+
+    return ordered, tactical_slots, computed_fmt
+
+
 @dataclass
 class MatchContext:
     """Complete real-world context for a Barcelona match."""
@@ -659,13 +738,8 @@ class MatchContextClient:
                     starters.append((p, 75.0 if p.position != "G" else 90.0))
                     used_names.add(p.name)
 
-        # Sort starters deterministically by (line_index, slot_ratio)
-        starters = sorted(
-            starters[:11],
-            key=lambda item: (
-                tactical_slots.get(item[0].name, {}).get("line_index", 2),
-                tactical_slots.get(item[0].name, {}).get("slot_ratio", 0.5),
-            ),
+        starters, tactical_slots, formation = _validate_and_sync_lineup(
+            starters, tactical_slots, formation
         )
 
         return TeamLineupContext(
@@ -852,11 +926,8 @@ class MatchContextClient:
                     "slot_ratio": ratio,
                 }
 
-        starter_pairs.sort(
-            key=lambda item: (
-                tactical_slots.get(item[0].name, {}).get("line_index", 2),
-                tactical_slots.get(item[0].name, {}).get("slot_ratio", 0.5),
-            )
+        starter_pairs, tactical_slots, detected_formation = _validate_and_sync_lineup(
+            starter_pairs, tactical_slots, detected_formation
         )
 
         return TeamLineupContext(
@@ -1041,15 +1112,35 @@ class MatchContextClient:
 
         starters = _resolve_list(xi_names, is_starter=True)
         subs = _resolve_list(sub_names, is_starter=False)
+        pos_groups: dict[str, list[PlayerStats]] = {"G": [], "D": [], "M": [], "F": []}
+        for p, _ in starters[:11]:
+            pos_groups.setdefault(p.position, []).append(p)
+        tactical_slots: dict[str, dict[str, Any]] = {}
+        line_map = {"G": 0, "D": 1, "M": 2, "F": 3}
+        for pos_key, grp in pos_groups.items():
+            n_g = len(grp)
+            for idx_g, gp in enumerate(grp):
+                ratio = 0.5 if n_g <= 1 else round(0.08 + idx_g * 0.84 / (n_g - 1), 2)
+                tactical_slots[gp.name] = {
+                    "formation_place": None,
+                    "tactical_role": pos_key,
+                    "line_index": line_map.get(pos_key, 2),
+                    "slot_ratio": ratio,
+                }
+        default_fmt = "4-3-3" if team_name == "Barcelona" else "4-4-2"
+        starters, tactical_slots, computed_fmt = _validate_and_sync_lineup(
+            starters, tactical_slots, default_fmt
+        )
         return TeamLineupContext(
             team=team_name,
             team_id=team_id,
             logo_url=logo_url,
-            formation="4-3-3" if team_name == "Barcelona" else "4-4-2",
-            starters=starters[:11],
+            formation=computed_fmt,
+            starters=starters,
             subs=subs[:9],
             bajas_detectadas=bajas_detectadas,
             bajas_manuales=manual_exclusions,
+            tactical_slots=tactical_slots,
         )
 
     def fetch_match_context(

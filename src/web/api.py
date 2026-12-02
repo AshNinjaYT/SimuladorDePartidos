@@ -222,13 +222,37 @@ def _gk_contract_payload(
 
 
 def _sort_starters_gk_to_fwd(starters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    deduped: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in starters:
+        if p["nombre"] in seen:
+            continue
+        seen.add(p["nombre"])
+        deduped.append(p)
+        if len(deduped) == 11:
+            break
     return sorted(
-        starters,
+        deduped,
         key=lambda p: (
             p.get("line_index") if p.get("line_index") is not None else _POS_ORDER.get(p["posicion"], 2),
             p.get("slot_ratio") if p.get("slot_ratio") is not None else 0.5,
         ),
     )
+
+
+def _validated_formation_for_starters(titulares: list[dict[str, Any]], declared: str) -> str:
+    counts: dict[int, int] = {}
+    for p in titulares:
+        li = p.get("line_index")
+        if isinstance(li, int) and li >= 1:
+            counts[li] = counts.get(li, 0) + 1
+    outfield = [counts[li] for li in sorted(counts)]
+    if sum(outfield) == 10 and len(outfield) >= 2:
+        return "-".join(str(c) for c in outfield)
+    parts = [s.strip() for s in (declared or "").split("-") if s.strip()]
+    if len(parts) >= 2 and all(s.isdigit() and int(s) > 0 for s in parts) and sum(int(s) for s in parts) == 10:
+        return "-".join(parts)
+    return "4-3-3"
 
 
 def _get_cached_backtest_metrics(cache: CacheManager) -> list[dict[str, Any]]:
@@ -711,7 +735,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             "id": "Barcelona",
             "nombre": "Barcelona",
             "logo_url": barca_logo,
-            "formacion": mi.get("barca_formacion", "4-3-3"),
+            "formacion": _validated_formation_for_starters(barca_titulares, mi.get("barca_formacion", "4-3-3")),
             "alineacion_estado": alineacion_estado,
             "titulares": barca_titulares,
             "suplentes": barca_suplentes,
@@ -721,7 +745,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             "id": rival_name,
             "nombre": rival_name,
             "logo_url": rival_logo,
-            "formacion": mi.get("rival_formacion", "4-4-2"),
+            "formacion": _validated_formation_for_starters(rival_titulares, mi.get("rival_formacion", "4-4-2")),
             "alineacion_estado": alineacion_estado,
             "titulares": rival_titulares,
             "suplentes": rival_suplentes,
