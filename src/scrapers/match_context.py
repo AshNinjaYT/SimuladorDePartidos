@@ -13,6 +13,8 @@ from bs4 import BeautifulSoup
 import config
 from src.scrapers.cache_manager import CacheManager
 from src.scrapers.football_data import _strip_accents, normalize_team_name
+from src.scrapers.injuries import InjuriesClient
+from src.scrapers.media_resolver import match_player_name_strict
 from src.scrapers.player_stats import PlayerStats, PlayerStatsClient, _parse_exclusion_list
 
 logger = logging.getLogger(__name__)
@@ -81,8 +83,26 @@ class MatchContext:
     arbitro_fuente: str
     factor_arbitro_auto: float
     alineacion_estado: str  # "confirmada" | "probable"
+    alineacion_fuente: str
     barca_lineup: TeamLineupContext
     rival_lineup: TeamLineupContext
+
+
+def _compute_event_ttl_hours(ev_date: str | None) -> float:
+    """Return 60s TTL when match is within [-120 min, +150 min] of kickoff, else 10m today / 6h."""
+    if not ev_date:
+        return 6.0
+    try:
+        dt = datetime.fromisoformat(ev_date.replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        diff_min = (now - dt).total_seconds() / 60.0
+        if -120.0 <= diff_min <= 150.0:
+            return 60.0 / 3600.0  # 60 seconds
+        if dt.date() == now.date():
+            return 10.0 / 60.0  # 10 minutes
+    except Exception:
+        pass
+    return 6.0
 
 
 def _norm_pos_short(pos_abbr: str) -> str:
@@ -534,12 +554,17 @@ class MatchContextClient:
                         recent_apps[key] = recent_apps.get(key, 0.0) + weight
 
         excluded_tokens = _parse_exclusion_list(manual_exclusions)
-        auto_excluded_norms = {_strip_accents(b["name"]).lower() for b in bajas_detectadas}
+        hard_bajas = [
+            b["nombre"]
+            for b in bajas_detectadas
+            if b.get("estado", "lesionado") in ("lesionado", "sancionado")
+        ]
 
         available: list[PlayerStats] = []
         for p in squad:
             p_norm = _strip_accents(p.name).lower()
-            if p_norm in auto_excluded_norms or any(tok in p_norm for tok in excluded_tokens):
+            is_hard_baja = any(match_player_name_strict(p.name, b_name) for b_name in hard_bajas)
+            if is_hard_baja or any(tok in p_norm for tok in excluded_tokens):
                 continue
             available.append(p)
 
@@ -698,6 +723,120 @@ class MatchContextClient:
                 break
         return pd.DataFrame(rows)
 
+    def _fetch_ff_confirmed_lineups(
+        self,
+        home_team: str,
+        away_team: str,
+        ev_date: str | None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any] | None:
+        """Check FutbolFantasy match page for confirmed official 11-player lineups & bench."""
+        h_tok = _FF_TEAM_SLUG_TOKENS.get(home_team.lower(), home_team.lower().split()[0])
+        a_tok = _FF_TEAM_SLUG_TOKENS.get(away_team.lower(), away_team.lower().split()[0])
+        cache_key = f"ff_lineups_{h_tok}_{a_tok}_{(ev_date or '')[:10]}"
+        ttl = _compute_event_ttl_hours(ev_date)
+        if not force_refresh:
+            cached = self.cache.load_json(cache_key, ttl_hours=ttl, allow_stale=False)
+            if cached.is_hit and isinstance(cached.data, dict):
+                return cached.data if cached.data.get("confirmed") else None
+
+        payload: dict[str, Any] = {"confirmed": False}
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, headers=self._headers()) as client:
+                cal_resp = client.get(FF_CALENDAR_URL)
+                if cal_resp.status_code != 200:
+                    return None
+                soup = BeautifulSoup(cal_resp.text, "lxml")
+                candidate_urls: list[str] = []
+                for a in soup.find_all("a", href=True):
+                    href = str(a["href"])
+                    h_low = href.lower()
+                    if "/partidos/" in h_low and h_tok in h_low and a_tok in h_low:
+                        full = href if href.startswith("http") else f"https://www.futbolfantasy.com{href}"
+                        if full not in candidate_urls:
+                            candidate_urls.append(full)
+                candidate_urls.sort(key=lambda u: 0 if f"-{h_tok}-{a_tok}" in u.lower() else 1)
+
+                for match_url in candidate_urls[:2]:
+                    mr = client.get(match_url)
+                    if mr.status_code != 200:
+                        continue
+                    low_html = mr.text.lower()
+                    if "alineaciones confirmadas" not in low_html and "once oficial" not in low_html:
+                        continue
+                    msoup = BeautifulSoup(mr.text, "lxml")
+
+                    def _extract_names(selector: str) -> list[str]:
+                        box = msoup.select_one(selector)
+                        if not box:
+                            return []
+                        names: list[str] = []
+                        for cam in box.select(".camiseta[data-nombre], img[alt]"):
+                            n = str(cam.get("data-nombre") or cam.get("alt") or "").strip()
+                            if n and n not in names:
+                                names.append(n)
+                        return names
+
+                    h_xi = _extract_names(".match-p11-side.row-local")
+                    a_xi = _extract_names(".match-p11-side.row-visitante")
+                    h_subs = _extract_names(".match-p11-suplentes-side.local")
+                    a_subs = _extract_names(".match-p11-suplentes-side.visitante")
+                    if len(h_xi) == 11 and len(a_xi) == 11:
+                        payload = {
+                            "confirmed": True,
+                            "home_xi": h_xi,
+                            "away_xi": a_xi,
+                            "home_subs": h_subs,
+                            "away_subs": a_subs,
+                        }
+                        break
+        except Exception as exc:
+            logger.debug("FutbolFantasy confirmed lineup lookup failed: %s", exc)
+
+        self.cache.save_json(cache_key, payload)
+        return payload if payload.get("confirmed") else None
+
+    def _build_ff_confirmed_team_lineup(
+        self,
+        xi_names: list[str],
+        sub_names: list[str],
+        team_name: str,
+        team_id: str,
+        logo_url: str,
+        squad: list[PlayerStats],
+        bajas_detectadas: list[dict[str, str]],
+        manual_exclusions: list[str],
+    ) -> TeamLineupContext:
+        excluded_tokens = _parse_exclusion_list(manual_exclusions)
+
+        def _resolve_list(names: list[str], is_starter: bool) -> list[tuple[PlayerStats, float]]:
+            out: list[tuple[PlayerStats, float]] = []
+            for raw_n in names:
+                matched = next(
+                    (p for p in squad if match_player_name_strict(p.name, raw_n)),
+                    None,
+                )
+                p_obj = matched if matched is not None else _match_player("", raw_n, squad, team_name)
+                p_norm = _strip_accents(p_obj.name).lower()
+                if any(tok in p_norm for tok in excluded_tokens):
+                    continue
+                mins = 90.0 if (is_starter and p_obj.position == "G") else (78.0 if is_starter else 22.0)
+                out.append((p_obj, mins))
+            return out
+
+        starters = _resolve_list(xi_names, is_starter=True)
+        subs = _resolve_list(sub_names, is_starter=False)
+        return TeamLineupContext(
+            team=team_name,
+            team_id=team_id,
+            logo_url=logo_url,
+            formation="4-3-3" if team_name == "Barcelona" else "4-4-2",
+            starters=starters[:11],
+            subs=subs[:9],
+            bajas_detectadas=bajas_detectadas,
+            bajas_manuales=manual_exclusions,
+        )
+
     def fetch_match_context(
         self,
         rival: str,
@@ -733,13 +872,24 @@ class MatchContextClient:
 
         summary: dict[str, Any] = {}
         if ev_id:
-            ttl = (10.0 / 60.0) if is_today else 6.0
+            # Use 60s TTL near kickoff [-120 min, +150 min] so official lineups appear immediately
+            ttl = _compute_event_ttl_hours(ev_date) if ev_date else (60.0 / 3600.0 if force_refresh else 10.0 / 60.0)
             summary = self._fetch_json_cached(
                 ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
                 f"espn_summary_{competition_slug}_{ev_id}",
                 ttl_hours=ttl,
                 force_refresh=force_refresh,
             )
+            # If ev_date wasn't known beforehand, re-check if match is within live [-120, +150] window
+            if not ev_date and not force_refresh:
+                hdr_date = (summary.get("header", {}).get("competitions") or [{}])[0].get("date")
+                if hdr_date and _compute_event_ttl_hours(str(hdr_date)) <= (60.0 / 3600.0):
+                    summary = self._fetch_json_cached(
+                        ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
+                        f"espn_summary_{competition_slug}_{ev_id}",
+                        ttl_hours=60.0 / 3600.0,
+                        force_refresh=False,
+                    )
 
         # Extract date, status, real scores, and rival_id/logo from summary header if available
         match_status = "upcoming"
@@ -786,9 +936,24 @@ class MatchContextClient:
                 arbitro_nombre = ff_ref
                 arbitro_fuente = "FutbolFantasy (CTA)"
 
-        barca_bajas_auto = self._extract_injuries_from_summary(summary, barca_id, barca_squad)
+        injuries_client = InjuriesClient(cache=self.cache)
+        barca_bajas_auto = injuries_client.fetch_team_injuries(
+            "Barcelona",
+            equipo_role="barca",
+            squad=barca_squad,
+            espn_summary=summary,
+            team_id=barca_id,
+            force_refresh=force_refresh,
+        )
         rival_bajas_auto = (
-            self._extract_injuries_from_summary(summary, rival_id, rival_squad)
+            injuries_client.fetch_team_injuries(
+                rival_canon,
+                equipo_role="rival",
+                squad=rival_squad,
+                espn_summary=summary,
+                team_id=rival_id,
+                force_refresh=force_refresh,
+            )
             if rival_id
             else []
         )
@@ -816,6 +981,7 @@ class MatchContextClient:
 
         if barca_confirmed_starters == 11 and rival_confirmed_starters == 11 and not alineacion_barca:
             alineacion_estado = "confirmada"
+            alineacion_fuente = "ESPN"
             barca_lu = self._build_confirmed_lineup(
                 barca_roster_blk,  # type: ignore[arg-type]
                 "Barcelona",
@@ -835,39 +1001,63 @@ class MatchContextClient:
                 [],
             )
         else:
-            alineacion_estado = "probable"
-            barca_lu = self._build_probable_lineup(
-                "Barcelona",
-                barca_id,
-                barca_logo,
-                barca_squad,
-                barca_bajas_auto,
-                manual_display,
-                manual_lineup=alineacion_barca,
-                competition_slug=competition_slug,
-                force_refresh=force_refresh,
-            )
-            if rival_id and rival_squad:
-                rival_lu = self._build_probable_lineup(
-                    rival_canon,
-                    rival_id,
-                    rival_logo,
-                    rival_squad,
-                    rival_bajas_auto,
-                    [],
+            # Fallback Source 2: FutbolFantasy confirmed official lineups
+            ff_conf = None
+            if competition_slug == "esp.1" and not alineacion_barca:
+                h_t = "Barcelona" if barca_es_local else rival_canon
+                a_t = rival_canon if barca_es_local else "Barcelona"
+                ff_conf = self._fetch_ff_confirmed_lineups(
+                    h_t, a_t, ev_date, force_refresh=force_refresh
+                )
+
+            if ff_conf:
+                alineacion_estado = "confirmada"
+                alineacion_fuente = "FútbolFantasy"
+                b_xi = ff_conf["home_xi"] if barca_es_local else ff_conf["away_xi"]
+                b_subs = ff_conf["home_subs"] if barca_es_local else ff_conf["away_subs"]
+                r_xi = ff_conf["away_xi"] if barca_es_local else ff_conf["home_xi"]
+                r_subs = ff_conf["away_subs"] if barca_es_local else ff_conf["home_subs"]
+                barca_lu = self._build_ff_confirmed_team_lineup(
+                    b_xi, b_subs, "Barcelona", barca_id, barca_logo, barca_squad, barca_bajas_auto, manual_display
+                )
+                rival_lu = self._build_ff_confirmed_team_lineup(
+                    r_xi, r_subs, rival_canon, rival_id, rival_logo, rival_squad, rival_bajas_auto, []
+                )
+            else:
+                alineacion_estado = "probable"
+                alineacion_fuente = "Histórico reciente + Bajas"
+                barca_lu = self._build_probable_lineup(
+                    "Barcelona",
+                    barca_id,
+                    barca_logo,
+                    barca_squad,
+                    barca_bajas_auto,
+                    manual_display,
+                    manual_lineup=alineacion_barca,
                     competition_slug=competition_slug,
                     force_refresh=force_refresh,
                 )
-            else:
-                rival_lu = TeamLineupContext(
-                    team=rival_canon,
-                    team_id=rival_id,
-                    logo_url=rival_logo,
-                    formation="4-4-2",
-                    starters=[],
-                    subs=[],
-                    bajas_detectadas=rival_bajas_auto,
-                )
+                if rival_id and rival_squad:
+                    rival_lu = self._build_probable_lineup(
+                        rival_canon,
+                        rival_id,
+                        rival_logo,
+                        rival_squad,
+                        rival_bajas_auto,
+                        [],
+                        competition_slug=competition_slug,
+                        force_refresh=force_refresh,
+                    )
+                else:
+                    rival_lu = TeamLineupContext(
+                        team=rival_canon,
+                        team_id=rival_id,
+                        logo_url=rival_logo,
+                        formation="4-4-2",
+                        starters=[],
+                        subs=[],
+                        bajas_detectadas=rival_bajas_auto,
+                    )
 
         comp_name_map = {
             "esp.1": "LaLiga",
@@ -889,6 +1079,7 @@ class MatchContextClient:
             arbitro_fuente=arbitro_fuente,
             factor_arbitro_auto=factor_arbitro_auto,
             alineacion_estado=alineacion_estado,
+            alineacion_fuente=alineacion_fuente,
             barca_lineup=barca_lu,
             rival_lineup=rival_lu,
         )

@@ -160,6 +160,72 @@ def test_referee_bayesian_shrinkage_factors() -> None:
     assert prof_none == "Sin datos"
 
 
+def test_injuries_exclusion_and_live_ttl(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from src.scrapers.cache_manager import CacheManager
+    from src.scrapers.match_context import MatchContextClient, _compute_event_ttl_hours
+    from src.scrapers.player_stats import PlayerStats
+
+    # Within [-120, +150] min window -> TTL must be <= 60s
+    now = datetime.now(timezone.utc)
+    iso_30m_ahead = (now + timedelta(minutes=30)).isoformat()
+    assert _compute_event_ttl_hours(iso_30m_ahead) <= (60.0 / 3600.0) + 1e-6
+
+    # Far future -> 6h TTL
+    iso_3d_ahead = (now + timedelta(days=3)).isoformat()
+    assert _compute_event_ttl_hours(iso_3d_ahead) == 6.0
+
+    # Probable XI must exclude injured/suspended players
+    cm = CacheManager(cache_dir=tmp_path)
+    ctx_client = MatchContextClient(cache=cm)
+    cm.save_json("espn_schedule_played_esp.1_83", {"events": []})
+
+    squad = [
+        PlayerStats(
+            name="Joan García" if i == 0 else f"Player {i}",
+            team="Barcelona",
+            position="G" if i == 0 else ("D" if i <= 5 else ("M" if i <= 10 else "F")),
+            minutes=1000.0 - i * 30,
+            appearances=12,
+            starts=10,
+            sub_ins=2,
+            goals=1.0,
+            assists=1.0,
+            xg=1.0,
+            xa=1.0,
+            shots=10.0,
+            shots_on_target=4.0,
+            fouls_committed=5.0,
+            yellow_cards=1.0,
+            red_cards=0.0,
+            xg_per_90=0.2,
+            xa_per_90=0.1,
+            shots_per_90=1.2,
+            sot_per_90=0.5,
+            fouls_per_90=0.8,
+            yellow_per_90=0.1,
+        )
+        for i in range(16)
+    ]
+    bajas = [
+        {"nombre": "Player 1", "estado": "lesionado", "motivo": "Lesión muscular"},
+        {"nombre": "Player 6", "estado": "sancionado", "motivo": "Roja directa"},
+        {"nombre": "Player 11", "estado": "duda", "motivo": "Molestias"},
+    ]
+    lu = ctx_client._build_probable_lineup(
+        team_name="Barcelona",
+        team_id="83",
+        logo_url="",
+        squad=squad,
+        bajas_detectadas=bajas,
+        manual_exclusions=[],
+    )
+    selected = {p.name for p, _ in lu.starters + lu.subs}
+    assert "Player 1" not in selected
+    assert "Player 6" not in selected
+    assert len(lu.starters) == 11
+
+
 def test_media_resolver_and_image_proxy(tmp_path: Path) -> None:
     from src.scrapers.cache_manager import CacheManager
     from src.scrapers.media_resolver import MediaResolver, match_player_name_strict

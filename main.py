@@ -260,6 +260,7 @@ def simular_partido(
         "arbitro": referee_profile.to_dict(),
         "factor_arbitro_usado": referee_factor,
         "alineacion_estado": match_ctx.alineacion_estado,
+        "alineacion_fuente": match_ctx.alineacion_fuente,
         "barca_logo": match_ctx.barca_lineup.logo_url,
         "rival_logo": match_ctx.rival_lineup.logo_url,
         "barca_formacion": match_ctx.barca_lineup.formation,
@@ -289,7 +290,7 @@ def simular_partido(
             for p, m in barca_subs
         ],
         "excluded": match_ctx.barca_lineup.bajas_manuales
-        + [b["name"] for b in match_ctx.barca_lineup.bajas_detectadas],
+        + [b.get("nombre") or b.get("name", "") for b in match_ctx.barca_lineup.bajas_detectadas],
         "bajas_detectadas": match_ctx.barca_lineup.bajas_detectadas,
         "bajas_manuales": match_ctx.barca_lineup.bajas_manuales,
         "rival_starters": [

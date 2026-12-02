@@ -7,7 +7,7 @@ export type Player = {
 }
 export type Team = {
   id: string; nombre: string; logo_url: string; formacion: string; alineacion_estado: LineupStatus
-  titulares: Player[]; suplentes: Player[]; bajas: { id: string; nombre: string; motivo: string }[]
+  titulares: Player[]; suplentes: Player[]; bajas: { id: string; nombre: string; estado?: string; motivo: string; fuente?: string }[]
 }
 export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string }
 export type ScheduleMatch = {
@@ -83,7 +83,7 @@ export type Simulation = {
   real_home_score: number | null
   real_away_score: number | null
   match_date: string | null
-  barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus
+  barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus; alineacion_fuente: string | null
   arbitro_estado: 'confirmado' | 'sin_confirmar'
   arbitro_nombre: string; arbitro: RefereeProfile | null; factor_arbitro: number | null
   xg: { local: number | null; visitante: number | null }
@@ -122,7 +122,7 @@ function parseTeam(value: unknown): Team {
     alineacion_estado: status(t.alineacion_estado),
     titulares: array(t.titulares).map(parsePlayer).filter(p => p.id && p.nombre),
     suplentes: array(t.suplentes).map(parsePlayer).filter(p => p.id && p.nombre),
-    bajas: array(t.bajas).map(v => { const b = object(v); return { id: id(b.id), nombre: text(b.nombre), motivo: text(b.motivo) } }),
+    bajas: array(t.bajas).map(v => { const b = object(v); return { id: id(b.id), nombre: text(b.nombre), estado: text(b.estado), motivo: text(b.motivo), fuente: text(b.fuente) } }),
   }
 }
 export function parseMeta(value: unknown): Meta {
@@ -147,6 +147,7 @@ export function parseSimulation(value: unknown): Simulation {
     real_away_score: number(s.real_away_score),
     match_date: text(s.match_date) || null,
     barca, rival, barca_local: s.barca_local, alineacion_estado: status(s.alineacion_estado),
+    alineacion_fuente: text(s.alineacion_fuente) || null,
     arbitro_estado: s.arbitro_estado === 'confirmado' ? 'confirmado' : 'sin_confirmar',
     arbitro_nombre: text(s.arbitro_nombre) || 'Árbitro sin confirmar',
     arbitro: s.arbitro && typeof s.arbitro === 'object' ? (s.arbitro as RefereeProfile) : null,

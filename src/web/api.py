@@ -452,7 +452,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         if s["name"] in barca_map
     ]
     barca_bajas = [
-        {"id": b["name"], "nombre": b["name"], "motivo": b.get("motivo", "Baja")}
+        {
+            "id": b.get("nombre") or b.get("name", ""),
+            "nombre": b.get("nombre") or b.get("name", ""),
+            "estado": b.get("estado", "lesionado"),
+            "motivo": b.get("motivo", "Baja"),
+            "fuente": b.get("fuente", "FútbolFantasy"),
+        }
         for b in lu.get("bajas_detectadas", [])
     ]
 
@@ -473,7 +479,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         if s["name"] in rival_map
     ]
     rival_bajas = [
-        {"id": b["name"], "nombre": b["name"], "motivo": b.get("motivo", "Baja")}
+        {
+            "id": b.get("nombre") or b.get("name", ""),
+            "nombre": b.get("nombre") or b.get("name", ""),
+            "estado": b.get("estado", "lesionado"),
+            "motivo": b.get("motivo", "Baja"),
+            "fuente": b.get("fuente", "FútbolFantasy"),
+        }
         for b in lu.get("rival_bajas_detectadas", [])
     ]
 
@@ -563,11 +575,13 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     )
     arbitro_fuente = arbitro_obj.get("fuente_designacion", mi.get("arbitro_fuente", "none"))
 
+    alineacion_fuente = mi.get("alineacion_fuente", "ESPN")
     if arbitro_estado == "confirmado":
         fuentes.append(
             f"Árbitro ({arbitro_fuente} / {arbitro_obj.get('fuente_estadisticas', 'N/A')}): "
             f"{arbitro_nombre} (factor {arbitro_obj.get('factor_tarjetas', 1.0)}x)"
         )
+    fuentes.append(f"Alineación ({alineacion_estado}): {alineacion_fuente}")
 
     return {
         "event_id": mi.get("event_id"),
@@ -581,6 +595,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         "arbitro_nombre": arbitro_nombre,
         "arbitro_fuente": arbitro_fuente,
         "arbitro": arbitro_obj,
+        "alineacion_fuente": alineacion_fuente,
         "match_info": {
             "event_id": mi.get("event_id"),
             "competicion": mi.get("competicion", "LaLiga"),
