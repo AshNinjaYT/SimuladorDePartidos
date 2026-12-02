@@ -170,3 +170,44 @@ select { width: 100%; height: 38px; padding: 0 25px 0 10px; background: #202020;
 .baja-badge.lesionado { background: rgba(239, 68, 68, 0.16); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.35); }
 .baja-badge.sancionado { background: rgba(245, 158, 11, 0.16); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.35); }
 .baja-badge.duda { background: rgba(161, 161, 170, 0.16); color: #D4D4D8; border: 1px solid rgba(161, 161, 170, 0.35); }
+
+/* Horizontal FotMob Pitch & 2-Column Detail Grid */
+.lineup-section { display: flex; flex-direction: column; gap: 18px; }
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.detail-left, .detail-right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.jersey-badge { position: absolute; bottom: -4px; left: -8px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: #141414; color: #E4E4E7; border: 1.5px solid #3F3F46; font-size: 8px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+.player-node { left: var(--vx); top: var(--vy); }
+
+@media (min-width: 1024px) {
+  .formation-header { flex-direction: row; justify-content: space-between; align-items: center; gap: 16px; }
+  .pitch { height: 510px; background: repeating-linear-gradient(to right, #152F21 0%, #152F21 10%, #183626 10%, #183626 20%); }
+  .pitch.single-team { height: 440px; }
+  .pitch .halfway { top: 0; bottom: 0; left: 50%; width: 0; border-top: 0; border-left: 1px solid currentColor; }
+  .pitch .penalty-area.top { top: 23%; left: 0; width: 14%; height: 54%; }
+  .pitch .penalty-area.bottom { top: 23%; bottom: auto; left: auto; right: 0; width: 14%; height: 54%; }
+  .pitch .goal-area.top { top: 38%; left: 0; width: 5%; height: 24%; }
+  .pitch .goal-area.bottom { top: 38%; bottom: auto; left: auto; right: 0; width: 5%; height: 24%; }
+  .pitch .penalty-arc.top { top: calc(50% - 40px); left: calc(14% - 59px); clip-path: inset(0 0 0 59px); }
+  .pitch .penalty-arc.bottom { top: calc(50% - 40px); bottom: auto; left: auto; right: calc(14% - 59px); clip-path: inset(0 59px 0 0); }
+  .player-node { left: var(--hx); top: var(--hy); width: 88px; }
+  .team-unavailable-0 { top: 48%; left: 6%; right: 54%; }
+  .team-unavailable-1 { top: 48%; bottom: auto; left: 54%; right: 6%; }
+}
+
+@media (max-width: 1023px) {
+  .detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Separated Per-Team Injuries */
+.bajas-clubs { display: flex; flex-direction: column; gap: 14px; }
+.bajas-club-block { background: #141414; border: 1px solid #242424; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.bajas-club-header { display: flex; align-items: center; gap: 7px; padding-bottom: 6px; border-bottom: 1px solid #222222; }
+.bajas-club-header .club-logo { width: 16px; height: 16px; font-size: 6px; }
+.bajas-club-header span:not(.image) { font-size: 11px; font-weight: 600; color: #F4F4F5; }
+.bajas-club-header small { margin-left: auto; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: #232323; color: #D4D4D8; }
+.bajas-list { display: flex; flex-direction: column; gap: 6px; }
+.baja-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px solid #1E1E1E; }
+.baja-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.baja-player { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.baja-player strong { font-size: 11px; font-weight: 500; color: #E4E4E7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.baja-reason { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

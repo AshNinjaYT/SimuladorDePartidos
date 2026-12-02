@@ -2,6 +2,7 @@ export type LineupStatus = 'confirmada' | 'probable' | null
 export type Metric = { titulo: string; probabilidad: number | null; cuota: number | null; media: number | null }
 export type Player = {
   id: string; nombre: string; nombre_corto: string; jersey: string; posicion: string
+  formation_place: number | null; tactical_role: string; line_index: number | null; slot_ratio: number | null
   headshot_url: string; minutos: number | null; estado: LineupStatus
   fila: number | null; orden: number | null; mercados: Record<string, Metric>
 }
@@ -109,7 +110,12 @@ function parsePlayer(value: unknown): Player {
   const p = object(value)
   return {
     id: id(p.id), nombre: text(p.nombre), nombre_corto: text(p.nombre_corto) || text(p.nombre),
-    jersey: id(p.jersey), posicion: text(p.posicion), headshot_url: text(p.headshot_url),
+    jersey: id(p.jersey), posicion: text(p.posicion),
+    formation_place: number(p.formation_place),
+    tactical_role: text(p.tactical_role) || text(p.posicion),
+    line_index: number(p.line_index),
+    slot_ratio: number(p.slot_ratio),
+    headshot_url: text(p.headshot_url),
     minutos: number(p.minutos), estado: status(p.alineacion_estado), fila: number(p.fila), orden: number(p.orden),
     mercados: Object.fromEntries(Object.entries(object(p.mercados)).map(([key, val]) => [key, parseMetric(val)])),
   }

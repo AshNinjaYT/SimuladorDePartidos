@@ -64,13 +64,48 @@ def _normalize_pos(pos: str) -> str:
     return "MID"
 
 
-def _short_name(full_name: str) -> str:
-    parts = full_name.strip().split()
+_COMPOUND_PARTICLES = {
+    "de", "del", "da", "di", "do", "du", "la", "las", "los",
+    "le", "el", "van", "von", "san", "st", "al",
+}
+_EAST_ASIAN_SURNAMES = {"lee", "kim", "son", "park", "hwang", "kang", "cho", "jung"}
+
+
+def _base_short_name(full_name: str) -> str:
+    cleaned = " ".join((full_name or "").strip().split())
+    parts = cleaned.split()
     if len(parts) <= 1:
-        return full_name
+        return cleaned
+    if parts[0].lower() == "lamine" and len(parts) == 2:
+        return cleaned
+    if parts[0].lower() in _EAST_ASIAN_SURNAMES or "-" in parts[-1]:
+        return " ".join(parts[-2:]) if len(parts) <= 2 else cleaned
+    if len(parts) >= 3 and parts[-3].lower() in _COMPOUND_PARTICLES and parts[-2].lower() in _COMPOUND_PARTICLES:
+        return " ".join(parts[-3:])
+    if len(parts) >= 2 and parts[-2].lower() in _COMPOUND_PARTICLES:
+        return " ".join(parts[-2:])
     if len(parts[-1]) <= 3 and len(parts) >= 2:
         return " ".join(parts[-2:])
     return parts[-1]
+
+
+def format_short_name(full_name: str, team_names: list[str] | None = None) -> str:
+    base = _base_short_name(full_name)
+    if not team_names:
+        return base
+    base_lower = base.lower()
+    collisions = sum(1 for n in team_names if _base_short_name(n).lower() == base_lower)
+    if collisions > 1:
+        parts = " ".join((full_name or "").strip().split()).split()
+        if len(parts) >= 2:
+            if len(full_name.strip()) <= 14:
+                return full_name.strip()
+            return f"{parts[0][0]}. {base}"
+    return base
+
+
+def _short_name(full_name: str) -> str:
+    return format_short_name(full_name)
 
 
 def _fair_odds(p_0_1: float) -> float | None:
@@ -114,11 +149,15 @@ def _player_contract_payload(
     row: Any,
     line_state: str | None,
     resolved_headshots: dict[str, str | None] | None = None,
+    tactical_slot: dict[str, Any] | None = None,
+    short_name: str | None = None,
 ) -> dict[str, Any]:
     pos = _normalize_pos(row.position)
     pid = str(getattr(row, "athlete_id", "") or row.name)
     raw_hs = getattr(row, "headshot_url", "") or None
     hs = resolved_headshots.get(row.name, raw_hs) if resolved_headshots is not None else raw_hs
+    slot = tactical_slot or {}
+    sn = short_name or _short_name(row.name)
     mercados = {
         "+0.5 Gol": _metric("+0.5 Gol", row.anytime_scorer_prob, row.anytime_scorer_odds, row.xg_sim_mean),
         "+1.5 Goles": _metric("+1.5 Goles", row.brace_prob, row.brace_odds),
@@ -130,9 +169,14 @@ def _player_contract_payload(
     return {
         "id": pid,
         "nombre": row.name,
-        "nombre_corto": _short_name(row.name),
-        "jersey": str(getattr(row, "jersey", "") or ""),
+        "nombre_corto": sn,
+        "short_name": sn,
+        "jersey": str(getattr(row, "jersey", "") or slot.get("jersey", "") or ""),
         "posicion": pos,
+        "formation_place": slot.get("formation_place"),
+        "tactical_role": slot.get("tactical_role") or pos,
+        "line_index": slot.get("line_index"),
+        "slot_ratio": slot.get("slot_ratio"),
         "headshot_url": hs,
         "minutos": round(float(row.expected_minutes), 0),
         "alineacion_estado": line_state,
@@ -144,16 +188,25 @@ def _gk_contract_payload(
     entry: dict[str, Any],
     line_state: str | None,
     resolved_headshots: dict[str, str | None] | None = None,
+    tactical_slot: dict[str, Any] | None = None,
+    short_name: str | None = None,
 ) -> dict[str, Any]:
     pid = str(entry.get("athlete_id") or entry["name"])
     raw_hs = entry.get("headshot_url") or None
     hs = resolved_headshots.get(entry["name"], raw_hs) if resolved_headshots is not None else raw_hs
+    slot = tactical_slot or entry or {}
+    sn = short_name or _short_name(entry["name"])
     return {
         "id": pid,
         "nombre": entry["name"],
-        "nombre_corto": _short_name(entry["name"]),
+        "nombre_corto": sn,
+        "short_name": sn,
         "jersey": str(entry.get("jersey", "") or ""),
         "posicion": "GK",
+        "formation_place": slot.get("formation_place"),
+        "tactical_role": slot.get("tactical_role") or "G",
+        "line_index": slot.get("line_index", 0),
+        "slot_ratio": slot.get("slot_ratio", 0.5),
         "headshot_url": hs,
         "minutos": round(float(entry.get("minutes", 90.0)), 0),
         "alineacion_estado": line_state,
@@ -169,7 +222,13 @@ def _gk_contract_payload(
 
 
 def _sort_starters_gk_to_fwd(starters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(starters, key=lambda p: _POS_ORDER.get(p["posicion"], 2))
+    return sorted(
+        starters,
+        key=lambda p: (
+            p.get("line_index") if p.get("line_index") is not None else _POS_ORDER.get(p["posicion"], 2),
+            p.get("slot_ratio") if p.get("slot_ratio") is not None else 0.5,
+        ),
+    )
 
 
 def _get_cached_backtest_metrics(cache: CacheManager) -> list[dict[str, Any]]:
@@ -440,12 +499,36 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         p.name: _player_contract_payload(p, alineacion_estado, barca_headshots)
         for p in resultados["barca_players"]
     }
+    barca_starter_names = [s["name"] for s in lu.get("starters", [])]
+    barca_sub_names = [s["name"] for s in lu.get("subs", [])]
+    barca_all_names = barca_starter_names + barca_sub_names
     barca_titulares = _sort_starters_gk_to_fwd([
-        barca_map[s["name"]]
-        if s["name"] in barca_map
-        else _gk_contract_payload(s, alineacion_estado, barca_headshots)
+        _player_contract_payload(
+            next(p for p in resultados["barca_players"] if p.name == s["name"]),
+            alineacion_estado,
+            barca_headshots,
+            tactical_slot=s,
+            short_name=format_short_name(s["name"], barca_all_names),
+        )
+        if any(p.name == s["name"] for p in resultados["barca_players"])
+        else _gk_contract_payload(
+            s,
+            alineacion_estado,
+            barca_headshots,
+            tactical_slot=s,
+            short_name=format_short_name(s["name"], barca_all_names),
+        )
         for s in lu.get("starters", [])
     ])
+    barca_map = {
+        p.name: _player_contract_payload(
+            p,
+            alineacion_estado,
+            barca_headshots,
+            short_name=format_short_name(p.name, barca_all_names),
+        )
+        for p in resultados["barca_players"]
+    }
     barca_suplentes = [
         barca_map[s["name"]]
         for s in lu.get("subs", [])
@@ -463,16 +546,37 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     ]
 
     # Build Rival Team payload
-    rival_map = {
-        p.name: _player_contract_payload(p, alineacion_estado, rival_headshots)
-        for p in resultados.get("rival_players", [])
-    }
+    rival_starter_names = [s["name"] for s in lu.get("rival_starters", [])]
+    rival_sub_names = [s["name"] for s in lu.get("rival_subs", [])]
+    rival_all_names = rival_starter_names + rival_sub_names
+    rival_players_by_name = {p.name: p for p in resultados.get("rival_players", [])}
     rival_titulares = _sort_starters_gk_to_fwd([
-        rival_map[s["name"]]
-        if s["name"] in rival_map
-        else _gk_contract_payload(s, alineacion_estado, rival_headshots)
+        _player_contract_payload(
+            rival_players_by_name[s["name"]],
+            alineacion_estado,
+            rival_headshots,
+            tactical_slot=s,
+            short_name=format_short_name(s["name"], rival_all_names),
+        )
+        if s["name"] in rival_players_by_name
+        else _gk_contract_payload(
+            s,
+            alineacion_estado,
+            rival_headshots,
+            tactical_slot=s,
+            short_name=format_short_name(s["name"], rival_all_names),
+        )
         for s in lu.get("rival_starters", [])
     ])
+    rival_map = {
+        p.name: _player_contract_payload(
+            p,
+            alineacion_estado,
+            rival_headshots,
+            short_name=format_short_name(p.name, rival_all_names),
+        )
+        for p in resultados.get("rival_players", [])
+    }
     rival_suplentes = [
         rival_map[s["name"]]
         for s in lu.get("rival_subs", [])

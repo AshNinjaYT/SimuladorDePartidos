@@ -266,6 +266,8 @@ def simular_partido(
         "barca_formacion": match_ctx.barca_lineup.formation,
         "rival_formacion": match_ctx.rival_lineup.formation,
     }
+    barca_slots = getattr(match_ctx.barca_lineup, "tactical_slots", {}) or {}
+    rival_slots = getattr(match_ctx.rival_lineup, "tactical_slots", {}) or {}
     resultados["lineup_summary"] = {
         "starters": [
             {
@@ -275,6 +277,7 @@ def simular_partido(
                 "jersey": p.jersey,
                 "headshot_url": p.headshot_url,
                 "athlete_id": p.athlete_id,
+                **(barca_slots.get(p.name) or {}),
             }
             for p, m in barca_starters
         ],
@@ -301,6 +304,7 @@ def simular_partido(
                 "jersey": p.jersey,
                 "headshot_url": p.headshot_url,
                 "athlete_id": p.athlete_id,
+                **(rival_slots.get(p.name) or {}),
             }
             for p, m in rival_starters
         ],

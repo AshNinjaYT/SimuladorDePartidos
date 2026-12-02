@@ -65,6 +65,170 @@ class TeamLineupContext:
     subs: list[tuple[PlayerStats, float]]
     bajas_detectadas: list[dict[str, str]] = field(default_factory=list)
     bajas_manuales: list[str] = field(default_factory=list)
+    tactical_slots: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+# Deterministic ESPN/Opta formationPlace (1..11) -> (line_index, slot_ratio [0=Left..1=Right], tactical_role)
+FORMATION_PLACE_MAP: dict[str, dict[int, tuple[int, float, str]]] = {
+    "4-2-3-1": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LB"),
+        6: (1, 0.36, "LCB"),
+        5: (1, 0.64, "RCB"),
+        2: (1, 0.92, "RB"),
+        4: (2, 0.30, "LDM"),
+        8: (2, 0.70, "RDM"),
+        11: (3, 0.12, "LAM"),
+        10: (3, 0.50, "CAM"),
+        7: (3, 0.88, "RAM"),
+        9: (4, 0.50, "ST"),
+    },
+    "4-3-3": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LB"),
+        6: (1, 0.36, "LCB"),
+        5: (1, 0.64, "RCB"),
+        2: (1, 0.92, "RB"),
+        8: (2, 0.20, "LCM"),
+        4: (2, 0.50, "CDM"),
+        10: (2, 0.80, "RCM"),
+        11: (3, 0.14, "LW"),
+        9: (3, 0.50, "ST"),
+        7: (3, 0.86, "RW"),
+    },
+    "4-4-2": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LB"),
+        6: (1, 0.36, "LCB"),
+        5: (1, 0.64, "RCB"),
+        2: (1, 0.92, "RB"),
+        11: (2, 0.08, "LM"),
+        8: (2, 0.36, "LCM"),
+        4: (2, 0.64, "RCM"),
+        7: (2, 0.92, "RM"),
+        9: (3, 0.32, "LST"),
+        10: (3, 0.68, "RST"),
+    },
+    "4-1-4-1": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LB"),
+        6: (1, 0.36, "LCB"),
+        5: (1, 0.64, "RCB"),
+        2: (1, 0.92, "RB"),
+        4: (2, 0.50, "CDM"),
+        11: (3, 0.08, "LM"),
+        8: (3, 0.36, "LCM"),
+        10: (3, 0.64, "RCM"),
+        7: (3, 0.92, "RM"),
+        9: (4, 0.50, "ST"),
+    },
+    "3-4-2-1": {
+        1: (0, 0.50, "GK"),
+        6: (1, 0.18, "LCB"),
+        5: (1, 0.50, "CB"),
+        4: (1, 0.82, "RCB"),
+        3: (2, 0.08, "LWB"),
+        8: (2, 0.36, "LCM"),
+        7: (2, 0.64, "RCM"),
+        2: (2, 0.92, "RWB"),
+        11: (3, 0.30, "LAM"),
+        10: (3, 0.70, "RAM"),
+        9: (4, 0.50, "ST"),
+    },
+    "3-5-2": {
+        1: (0, 0.50, "GK"),
+        6: (1, 0.18, "LCB"),
+        5: (1, 0.50, "CB"),
+        4: (1, 0.82, "RCB"),
+        3: (2, 0.08, "LWB"),
+        8: (2, 0.30, "LCM"),
+        7: (2, 0.50, "CDM"),
+        10: (2, 0.70, "RCM"),
+        2: (2, 0.92, "RWB"),
+        11: (3, 0.32, "LST"),
+        9: (3, 0.68, "RST"),
+    },
+    "5-3-2": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LWB"),
+        6: (1, 0.29, "LCB"),
+        5: (1, 0.50, "CB"),
+        4: (1, 0.71, "RCB"),
+        2: (1, 0.92, "RWB"),
+        11: (2, 0.20, "LCM"),
+        8: (2, 0.50, "CM"),
+        7: (2, 0.80, "RCM"),
+        9: (3, 0.32, "LST"),
+        10: (3, 0.68, "RST"),
+    },
+    "5-4-1": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LWB"),
+        6: (1, 0.29, "LCB"),
+        5: (1, 0.50, "CB"),
+        4: (1, 0.71, "RCB"),
+        2: (1, 0.92, "RWB"),
+        11: (2, 0.10, "LM"),
+        8: (2, 0.36, "LCM"),
+        7: (2, 0.64, "RCM"),
+        10: (2, 0.90, "RM"),
+        9: (3, 0.50, "ST"),
+    },
+    "4-3-1-2": {
+        1: (0, 0.50, "GK"),
+        3: (1, 0.08, "LB"),
+        6: (1, 0.36, "LCB"),
+        5: (1, 0.64, "RCB"),
+        2: (1, 0.92, "RB"),
+        8: (2, 0.20, "LCM"),
+        4: (2, 0.50, "CDM"),
+        7: (2, 0.80, "RCM"),
+        10: (3, 0.50, "CAM"),
+        11: (4, 0.32, "LST"),
+        9: (4, 0.68, "RST"),
+    },
+}
+
+
+def resolve_tactical_slot(
+    formation: str,
+    formation_place: int | None,
+    pos_abbr: str = "",
+) -> tuple[int, float, str]:
+    """Map (formation, formation_place, pos_abbr) -> (line_index, slot_ratio, tactical_role)."""
+    fmt_clean = (formation or "").strip()
+    if formation_place is not None and fmt_clean in FORMATION_PLACE_MAP:
+        fmap = FORMATION_PLACE_MAP[fmt_clean]
+        if formation_place in fmap:
+            line_idx, slot_r, role = fmap[formation_place]
+            # Refine Left/Right if ESPN position.abbreviation explicitly indicates side
+            p_u = (pos_abbr or "").upper()
+            if p_u in ("LB", "LM", "LW", "CD-L", "CM-L", "AM-L", "CF-L") and slot_r > 0.5:
+                slot_r = round(1.0 - slot_r, 2)
+            elif p_u in ("RB", "RM", "RW", "CD-R", "CM-R", "AM-R", "CF-R") and slot_r < 0.5:
+                slot_r = round(1.0 - slot_r, 2)
+            return line_idx, slot_r, role
+
+    p_u = (pos_abbr or "M").upper()
+    if p_u.startswith("G"):
+        return 0, 0.50, "GK"
+    if p_u in ("LB", "LWB"):
+        return 1, 0.08, p_u
+    if p_u in ("RB", "RWB"):
+        return 1, 0.92, p_u
+    if "CD-L" in p_u:
+        return 1, 0.36, "LCB"
+    if "CD-R" in p_u:
+        return 1, 0.64, "RCB"
+    if p_u.startswith("D") or p_u.startswith("CD"):
+        return 1, 0.50, "CB"
+    if p_u in ("LM", "LW", "AM-L"):
+        return 2, 0.12, p_u
+    if p_u in ("RM", "RW", "AM-R"):
+        return 2, 0.88, p_u
+    if p_u.startswith("F") or p_u.startswith("CF") or p_u == "ST":
+        return 3, 0.50, "ST"
+    return 2, 0.50, "CM"
 
 
 @dataclass
@@ -448,6 +612,7 @@ class MatchContextClient:
         excluded_tokens = _parse_exclusion_list(manual_exclusions)
         starters: list[tuple[PlayerStats, float]] = []
         subs: list[tuple[PlayerStats, float]] = []
+        tactical_slots: dict[str, dict[str, Any]] = {}
 
         for entry in raw_players:
             ath = entry.get("athlete", {}) or {}
@@ -455,6 +620,12 @@ class MatchContextClient:
             dname = str(ath.get("displayName", "Unknown"))
             pos_abbr = str(entry.get("position", {}).get("abbreviation", "M"))
             jersey = str(entry.get("jersey", "") or "")
+            fp_raw = entry.get("formationPlace")
+            try:
+                fp_int = int(fp_raw) if fp_raw is not None and str(fp_raw).isdigit() else None
+            except Exception:
+                fp_int = None
+
             p_obj = _match_player(aid, dname, squad, team_name, pos_abbr=pos_abbr, jersey=jersey)
             p_norm = _strip_accents(p_obj.name).lower()
             if any(tok in p_norm for tok in excluded_tokens):
@@ -462,6 +633,13 @@ class MatchContextClient:
             if entry.get("starter"):
                 avg_min = min(90.0, max(65.0, p_obj.minutes / max(1, p_obj.appearances)))
                 starters.append((p_obj, 90.0 if p_obj.position == "G" else avg_min))
+                line_idx, slot_r, tac_role = resolve_tactical_slot(formation, fp_int, pos_abbr)
+                tactical_slots[p_obj.name] = {
+                    "formation_place": fp_int,
+                    "tactical_role": tac_role,
+                    "line_index": line_idx,
+                    "slot_ratio": slot_r,
+                }
             else:
                 subs.append((p_obj, 22.0))
 
@@ -481,15 +659,25 @@ class MatchContextClient:
                     starters.append((p, 75.0 if p.position != "G" else 90.0))
                     used_names.add(p.name)
 
+        # Sort starters deterministically by (line_index, slot_ratio)
+        starters = sorted(
+            starters[:11],
+            key=lambda item: (
+                tactical_slots.get(item[0].name, {}).get("line_index", 2),
+                tactical_slots.get(item[0].name, {}).get("slot_ratio", 0.5),
+            ),
+        )
+
         return TeamLineupContext(
             team=team_name,
             team_id=team_id,
             logo_url=logo_url,
             formation=formation,
-            starters=starters[:11],
+            starters=starters,
             subs=subs[:7],
             bajas_detectadas=bajas_detectadas,
             bajas_manuales=manual_exclusions,
+            tactical_slots=tactical_slots,
         )
 
     def _build_probable_lineup(
@@ -645,15 +833,42 @@ class MatchContextClient:
                 return float(min(32.0, max(14.0, avg * 0.45)))
             return 22.0
 
+        starter_pairs = [(p, _est_starter_mins(p)) for p in starters]
+        # Compute balanced tactical slots for probable XI by position lines
+        pos_groups: dict[str, list[PlayerStats]] = {"G": [], "D": [], "M": [], "F": []}
+        for p, _ in starter_pairs:
+            pos_groups.setdefault(p.position, []).append(p)
+
+        tactical_slots: dict[str, dict[str, Any]] = {}
+        line_map = {"G": 0, "D": 1, "M": 2, "F": 3}
+        for pos_key, grp in pos_groups.items():
+            n_g = len(grp)
+            for idx_g, gp in enumerate(grp):
+                ratio = 0.5 if n_g <= 1 else round(0.08 + idx_g * 0.84 / (n_g - 1), 2)
+                tactical_slots[gp.name] = {
+                    "formation_place": None,
+                    "tactical_role": pos_key,
+                    "line_index": line_map.get(pos_key, 2),
+                    "slot_ratio": ratio,
+                }
+
+        starter_pairs.sort(
+            key=lambda item: (
+                tactical_slots.get(item[0].name, {}).get("line_index", 2),
+                tactical_slots.get(item[0].name, {}).get("slot_ratio", 0.5),
+            )
+        )
+
         return TeamLineupContext(
             team=team_name,
             team_id=team_id,
             logo_url=logo_url,
             formation=detected_formation,
-            starters=[(p, _est_starter_mins(p)) for p in starters],
+            starters=starter_pairs,
             subs=[(p, _est_sub_mins(p)) for p in subs_pool],
             bajas_detectadas=bajas_detectadas,
             bajas_manuales=manual_exclusions,
+            tactical_slots=tactical_slots,
         )
 
     def fetch_espn_team_matches_df(

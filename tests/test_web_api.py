@@ -344,3 +344,40 @@ def test_colab_ui_notebook_json_and_syntax() -> None:
     for cell in data["cells"]:
         if cell["cell_type"] == "code":
             ast.parse("".join(cell["source"]))
+
+
+def test_tactical_slots_and_short_names() -> None:
+    from src.scrapers.match_context import resolve_tactical_slot
+    from src.web.api import format_short_name
+
+    # 4-2-3-1: 11 players mapped to exact line_index & slot_ratio
+    gk = resolve_tactical_slot("4-2-3-1", 1, "G")
+    assert gk[0] == 0 and gk[1] == 0.5
+
+    lb = resolve_tactical_slot("4-2-3-1", 3, "LB")
+    rb = resolve_tactical_slot("4-2-3-1", 2, "RB")
+    assert lb[0] == 1 and lb[1] < rb[1]
+
+    am_l = resolve_tactical_slot("4-2-3-1", 11, "AM-L")
+    am_c = resolve_tactical_slot("4-2-3-1", 10, "AM")
+    am_r = resolve_tactical_slot("4-2-3-1", 7, "AM-R")
+    assert am_l[0] == 3 and am_c[0] == 3 and am_r[0] == 3
+    assert am_l[1] < am_c[1] < am_r[1]
+
+    st = resolve_tactical_slot("4-2-3-1", 9, "F")
+    assert st[0] == 4 and st[1] == 0.5
+
+    # 4-4-2: 2 strikers share line_index 3 with distinct left/right slot_ratio
+    cf_l = resolve_tactical_slot("4-4-2", 9, "CF-L")
+    cf_r = resolve_tactical_slot("4-4-2", 10, "CF-R")
+    assert cf_l[0] == 3 and cf_r[0] == 3
+    assert cf_l[1] < cf_r[1]
+
+    # Smart short_name formatting & disambiguation
+    team = ["Joan García", "Eric García", "Lamine Yamal", "Robin Le Normand", "Frenkie de Jong", "Lee Kang-In"]
+    assert format_short_name("Joan García", team) == "Joan García"
+    assert format_short_name("Eric García", team) == "Eric García"
+    assert format_short_name("Lamine Yamal", team) == "Lamine Yamal"
+    assert format_short_name("Robin Le Normand", team) == "Le Normand"
+    assert format_short_name("Frenkie de Jong", team) == "de Jong"
+    assert format_short_name("Lee Kang-In", team) == "Lee Kang-In"
