@@ -1,0 +1,89 @@
+export type LineupStatus = 'confirmada' | 'probable' | null
+export type Metric = { titulo: string; probabilidad: number | null; cuota: number | null; media: number | null }
+export type Player = {
+  id: string; nombre: string; nombre_corto: string; jersey: string; posicion: string
+  headshot_url: string; minutos: number | null; estado: LineupStatus
+  fila: number | null; orden: number | null; mercados: Record<string, Metric>
+}
+export type Team = {
+  id: string; nombre: string; logo_url: string; formacion: string; alineacion_estado: LineupStatus
+  titulares: Player[]; suplentes: Player[]; bajas: { id: string; nombre: string; motivo: string }[]
+}
+export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string }
+export type Simulation = {
+  barca: Team; rival: Team; barca_local: boolean; alineacion_estado: LineupStatus
+  arbitro_nombre: string | null; factor_arbitro: number | null
+  xg: { local: number | null; visitante: number | null }
+  probabilidades: { local: number | null; empate: number | null; visitante: number | null }
+  simulaciones: number | null; tiempo_ejecucion: number | null; fuentes: string[]
+  estadisticas: Record<string, Metric[]>; backtest: Metric[]
+}
+type Obj = Record<string, unknown>
+function object(value: unknown): Obj {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Obj : {}
+}
+function text(value: unknown) { return typeof value === 'string' ? value : '' }
+function id(value: unknown) { return typeof value === 'number' ? String(value) : text(value) }
+function number(value: unknown): number | null { return typeof value === 'number' && Number.isFinite(value) ? value : null }
+function array(value: unknown) { return Array.isArray(value) ? value : [] }
+function status(value: unknown): LineupStatus { return value === 'confirmada' || value === 'probable' ? value : null }
+function probability(value: unknown) { const n = number(value); return n !== null && n >= 0 && n <= 100 ? n : null }
+export function parseMetric(value: unknown): Metric {
+  const m = object(value)
+  return { titulo: text(m.titulo), probabilidad: probability(m.probabilidad), cuota: number(m.cuota), media: number(m.media) }
+}
+function parsePlayer(value: unknown): Player {
+  const p = object(value)
+  return {
+    id: id(p.id), nombre: text(p.nombre), nombre_corto: text(p.nombre_corto) || text(p.nombre),
+    jersey: id(p.jersey), posicion: text(p.posicion), headshot_url: text(p.headshot_url),
+    minutos: number(p.minutos), estado: status(p.alineacion_estado), fila: number(p.fila), orden: number(p.orden),
+    mercados: Object.fromEntries(Object.entries(object(p.mercados)).map(([key, val]) => [key, parseMetric(val)])),
+  }
+}
+function parseTeam(value: unknown): Team {
+  const t = object(value)
+  if (!id(t.id) || !text(t.nombre)) throw new Error('La API no ha enviado la identidad de ambos equipos.')
+  return {
+    id: id(t.id), nombre: text(t.nombre), logo_url: text(t.logo_url), formacion: text(t.formacion),
+    alineacion_estado: status(t.alineacion_estado),
+    titulares: array(t.titulares).map(parsePlayer).filter(p => p.id && p.nombre),
+    suplentes: array(t.suplentes).map(parsePlayer).filter(p => p.id && p.nombre),
+    bajas: array(t.bajas).map(v => { const b = object(v); return { id: id(b.id), nombre: text(b.nombre), motivo: text(b.motivo) } }),
+  }
+}
+export function parseMeta(value: unknown): Meta {
+  const m = object(value)
+  const equipos = array(m.equipos).map(v => { const t = object(v); return { id: id(t.id), nombre: text(t.nombre), logo_url: text(t.logo_url) } }).filter(t => t.id && t.nombre)
+  if (!equipos.length || !id(m.barca_id)) throw new Error('La respuesta de /api/meta no contiene equipos y barca_id válidos.')
+  return { equipos, barca_id: id(m.barca_id) }
+}
+export function parseSimulation(value: unknown): Simulation {
+  const s = object(value), xg = object(s.xg), probabilities = object(s.probabilidades)
+  if (typeof s.barca_local !== 'boolean') throw new Error('La API no ha indicado la condición local o visitante del Barça.')
+  const barca = parseTeam(s.barca), rival = parseTeam(s.rival)
+  // The optional top-level URLs are the same ones used by the scoreboard.
+  barca.logo_url = text(s.barca_logo) || barca.logo_url
+  rival.logo_url = text(s.rival_logo) || rival.logo_url
+  return {
+    barca, rival, barca_local: s.barca_local, alineacion_estado: status(s.alineacion_estado),
+    arbitro_nombre: text(s.arbitro_nombre) || null, factor_arbitro: number(s.factor_arbitro),
+    xg: { local: number(xg.local), visitante: number(xg.visitante) },
+    probabilidades: { local: probability(probabilities.local), empate: probability(probabilities.empate), visitante: probability(probabilities.visitante) },
+    simulaciones: number(s.simulaciones), tiempo_ejecucion: number(s.tiempo_ejecucion),
+    fuentes: array(s.fuentes).filter((v): v is string => typeof v === 'string'),
+    estadisticas: Object.fromEntries(Object.entries(object(s.estadisticas)).map(([key, val]) => [key, array(val).map(parseMetric)])),
+    backtest: array(s.backtest).map(parseMetric),
+  }
+}
+export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
+  const response = await fetch(`${base.replace(/\/+$/, '')}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(body === undefined ? 15000 : 180000),
+  })
+  if (!response.ok) throw new Error(`La API respondió HTTP ${response.status} en ${path}.`)
+  if (!response.headers.get('content-type')?.includes('application/json')) throw new Error(`${path} no devuelve JSON. Comprueba la dirección del backend.`)
+  return response.json()
+}

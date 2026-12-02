@@ -12,3 +12,7 @@ build/
 .ipynb_checkpoints/
 *.tmp
 outputs/
+node_modules/
+frontend/node_modules/
+WebFigma/
+web figma/

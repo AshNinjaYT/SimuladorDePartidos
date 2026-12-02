@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState } from 'react'
+import { parseMeta, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type Player, type Simulation, type Team } from './api'
+
+type IconName = 'refresh' | 'play' | 'close' | 'search' | 'info' | 'arrow' | 'connect' | 'pitch' | 'check'
+function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  const paths = {
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1" /></>,
+    play: <path d="m9 5 10 7-10 7Z" />,
+    close: <path d="m6 6 12 12M6 18 18 6" />,
+    search: <><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></>,
+    info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6m0-10v.1" /></>,
+    arrow: <path d="M4 12h16m-5-5 5 5-5 5" />,
+    connect: <><path d="m8 3 1 4m6-5 1 4M6 8l12-3 1 5-4 5 1 5M7 8l1 5 6 2" /></>,
+    pitch: <><path d="M4 3h16v18H4zM4 12h16M8 3v4h8V3m-8 18v-4h8v4" /><circle cx="12" cy="12" r="3" /></>,
+    check: <path d="m5 12 4 4L19 6" />,
+  }
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
+}
+const fmt = (v: number | null | undefined, digits = 1) => v == null ? '—' : v.toFixed(digits)
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 3).toUpperCase()
+const playerKey = (team: Team, player: Player) => `${team.id}:${player.id}`
+const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Tiros Puerta', '+1.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta']
+const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
+type Member = { team: Team; player: Player; starter: boolean }
+
+function Image({ src, name, fallback, className = '' }: { src?: string; name: string; fallback: string; className?: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [src])
+  return <span className={`image ${className}`}>{src && !failed ? <img src={src} alt={name} referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : <span aria-label={name}>{fallback}</span>}</span>
+}
+function Logo({ team }: { team?: { nombre: string; logo_url: string } }) {
+  return <Image src={team?.logo_url} name={team ? `Escudo de ${team.nombre}` : 'Equipo pendiente'} fallback={team ? initials(team.nombre) : '—'} className="club-logo" />
+}
+function Portrait({ player, className = '' }: { player: Player; className?: string }) {
+  return <Image src={player.headshot_url} name={player.nombre} fallback={player.jersey || '—'} className={`portrait ${className}`} />
+}
+function Status({ state, starter = false }: { state?: LineupStatus; starter?: boolean }) {
+  return <span className={`lineup-status ${state || 'unknown'}`}><i />{state === 'confirmada' ? (starter ? 'Titular confirmado' : 'Alineación confirmada') : state === 'probable' ? (starter ? 'Titular probable' : 'Alineación probable') : 'Alineación sin confirmar'}</span>
+}
+function Ring({ value }: { value: number | null | undefined }) {
+  const color = value == null ? '#262626' : value >= 70 ? '#22C55E' : value >= 45 ? '#F59E0B' : '#EF4444'
+  const circumference = 2 * Math.PI * 43
+  return <div className="gauge" role="img" aria-label={value == null ? 'Probabilidad no disponible' : `${fmt(value)} por ciento`}>
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <circle cx="50" cy="50" r="43" stroke="#262626" fill="none" strokeWidth="7" />
+      <circle cx="50" cy="50" r="43" stroke={color} fill="none" strokeWidth="7" strokeLinecap="round" strokeDasharray={`${circumference * (value ?? 0) / 100} ${circumference}`} transform="rotate(-90 50 50)" opacity={value == null || value === 0 ? 0 : 1} />
+    </svg>
+    <span>{fmt(value)}{value != null && <small>%</small>}</span>
+  </div>
+}
+function MetricView({ metric, title, mini = false, children }: { metric?: Metric; title?: string; mini?: boolean; children?: React.ReactNode }) {
+  return <article className={mini ? 'mini-metric' : 'metric-card card'}>{children}<h3>{title || metric?.titulo}</h3><Ring value={metric?.probabilidad} /><p>Cuota @{fmt(metric?.cuota, 2)}{!mini && <> <b>·</b> Media {fmt(metric?.media, 2)}</>}</p></article>
+}
+function Empty({ title, text, icon = 'info' }: { title: string; text?: string; icon?: IconName }) {
+  return <div className="empty-state"><Icon name={icon} size={23} /><strong>{title}</strong>{text && <p>{text}</p>}</div>
+}
+function positions(team: Team) {
+  const formation = team.formacion.split('-').map(Number)
+  const valid = formation.length >= 2 && formation.every(n => Number.isInteger(n) && n > 0) && formation.reduce((a, b) => a + b, 0) === 10
+  const rows = valid ? [1, ...formation] : null
+  return team.titulares.map((player, index) => {
+    if (rows) {
+      let preceding = 0
+      for (let row = 0; row < rows.length; row++) {
+        if (index < preceding + rows[row]) return { player, x: rows[row] === 1 ? 50 : 14 + (index - preceding) * 72 / (rows[row] - 1), y: 8 + row * 34 / (rows.length - 1) }
+        preceding += rows[row]
+      }
+    }
+    // An unspecified formation is shown as a neutral list of rows, not a claimed tactical shape.
+    const row = Math.floor(index / 4), count = Math.min(4, team.titulares.length - row * 4)
+    return { player, x: count === 1 ? 50 : 14 + (index % 4) * 72 / (count - 1), y: 9 + row * 14 }
+  })
+}
+
+export default function App() {
+  const [base, setBase] = useState(() => { try { return localStorage.getItem('predict-api') || '' } catch { return '' } })
+  const [baseDraft, setBaseDraft] = useState(base)
+  const [connectionOpen, setConnectionOpen] = useState(false)
+  const [meta, setMeta] = useState<Meta | null>(null)
+  const [data, setData] = useState<Simulation | null>(null)
+  const [opponent, setOpponent] = useState('')
+  const [venue, setVenue] = useState('local')
+  const [refereeMode, setRefereeMode] = useState('auto')
+  const [referee, setReferee] = useState('1')
+  const [iterations, setIterations] = useState('100000')
+  const [loading, setLoading] = useState(false)
+  const [connecting, setConnecting] = useState(true)
+  const [error, setError] = useState('')
+  const [selected, setSelected] = useState('')
+  const [manual, setManual] = useState<Member[]>([])
+  const [search, setSearch] = useState('')
+  const [pitchFilter, setPitchFilter] = useState('Ambos XI')
+  const [bench, setBench] = useState('barca')
+  const [tab, setTab] = useState(tabs[0])
+  const [playersFilter, setPlayersFilter] = useState('Ambos')
+  const [market, setMarket] = useState(markets[0])
+  const [toast, setToast] = useState('')
+  const [odds, setOdds] = useState('')
+  const [evProbability, setEvProbability] = useState('')
+  const generation = useRef(0)
+  const connectGeneration = useRef(0)
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    const current = ++connectGeneration.current
+    setConnecting(true); setError(''); setMeta(null)
+    requestApi(base, '/api/meta').then(parseMeta).then(result => {
+      if (current !== connectGeneration.current) return
+      setMeta(result)
+      setOpponent(old => result.equipos.some(t => t.id === old && t.id !== result.barca_id) ? old : result.equipos.find(t => t.id !== result.barca_id)?.id || '')
+    }).catch(e => { if (current === connectGeneration.current) setError(e instanceof Error ? e.message : 'No se pudo conectar con la API.') })
+      .finally(() => { if (current === connectGeneration.current) setConnecting(false) })
+    return () => { connectGeneration.current++ }
+  }, [base, reload])
+  useEffect(() => { if (toast) { const timeout = setTimeout(() => setToast(''), 2500); return () => clearTimeout(timeout) } }, [toast])
+  const members: Member[] = data ? [data.barca, data.rival].flatMap(team => [...team.titulares.map(player => ({ team, player, starter: true })), ...team.suplentes.map(player => ({ team, player, starter: false }))]) : []
+  const detail = members.find(m => playerKey(m.team, m.player) === selected)
+  const home = data ? data.barca_local ? data.barca : data.rival : undefined
+  const away = data ? data.barca_local ? data.rival : data.barca : undefined
+  const autoBajas = data ? [data.barca, data.rival].flatMap(team => team.bajas.map(b => ({ ...b, team }))) : []
+  const unavailable = (member: Member) => autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id)
+  const addManual = (member: Member) => {
+    if (loading) return
+    if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !unavailable(member)) setManual([...manual, member])
+    setSearch('')
+  }
+  const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setError('') }
+  async function simulate() {
+    if (!meta || !opponent || loading) return
+    const current = ++generation.current
+    setLoading(true); setError('')
+    try {
+      const result = parseSimulation(await requestApi(base, '/api/simulate', {
+        rival_id: opponent, barca_local: venue === 'local', simulaciones: Number(iterations),
+        factor_arbitro: refereeMode === 'auto' ? null : Number(referee),
+        bajas_manuales: manual.map(m => ({ equipo_id: m.team.id, jugador_id: m.player.id })),
+      }))
+      if (current !== generation.current) return
+      setData(result)
+      setSelected(old => [result.barca, result.rival].some(t => [...t.titulares, ...t.suplentes].some(p => playerKey(t, p) === old)) ? old : result.barca.titulares[0] ? playerKey(result.barca, result.barca.titulares[0]) : '')
+      setToast('Simulación recibida. Datos actualizados.')
+    } catch (e) { if (current === generation.current) setError(e instanceof Error ? e.message : 'No se pudo completar la simulación.') }
+    finally { setLoading(false) }
+  }
+  const searchResults = search ? members.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
+  const benchTeam = data ? bench === 'barca' ? data.barca : data.rival : undefined
+  const teamList = data ? pitchFilter === 'Solo Barça' ? [data.barca] : pitchFilter === 'Solo Rival' ? [data.rival] : [home!, away!] : []
+  const marketPlayers = members.filter(m => playersFilter === 'Ambos' || (playersFilter === 'FC Barcelona' ? m.team.id === data?.barca.id : m.team.id === data?.rival.id))
+  const stats = tab === 'Backtest' ? data?.backtest : data?.estadisticas[tab]
+  const ev = odds !== '' && evProbability !== '' && Number(odds) >= 1 && Number(evProbability) >= 0 && Number(evProbability) <= 100 ? Number(odds) * Number(evProbability) - 100 : null
+  return <div className="app-shell">
+    <header className="site-header"><a href="#" className="brand"><span className="brand-symbol"><i /><i /><i /><i /></span>barça<span>predict</span></a><span className="header-description">Inteligencia de juego. <span>Decisiones con datos.</span></span><button className="connection-button" onClick={() => setConnectionOpen(!connectionOpen)}><i className={meta ? 'green' : 'amber'} />{connecting ? 'Conectando con la API' : meta ? 'API conectada' : 'API sin conexión'}<Icon name="connect" size={14} /></button></header>
+    <main>
+      <div className="page-heading"><div><div className="eyebrow">LABORATORIO PREDICTIVO</div><h1>El partido, antes del partido<span>.</span></h1><p>Dos equipos. Todos los escenarios. Una visión más clara.</p></div><button className="button secondary" onClick={() => setConnectionOpen(!connectionOpen)}><Icon name="connect" />Configurar conexión</button></div>
+      {connectionOpen && <form className="connection-panel card" onSubmit={e => {
+        e.preventDefault()
+        const trimmed = baseDraft.trim().replace(/\/+$/, '')
+        if (trimmed && !/^https?:\/\/[^/]+/i.test(trimmed)) { setError('Introduce una dirección HTTP o HTTPS válida.'); return }
+        generation.current++; setData(null); setManual([]); setSelected('')
+        try { localStorage.setItem('predict-api', trimmed) } catch { /* Storage may be unavailable in private contexts. */ }
+        setBase(trimmed); setReload(r => r + 1)
+      }}><div><h2>Conexión con el servidor</h2><p>Déjalo vacío para usar la API del mismo dominio. Un servidor externo debe permitir CORS.</p></div><label>URL del backend<input type="url" placeholder="https://tu-servidor" value={baseDraft} onChange={e => setBaseDraft(e.target.value)} /></label><button className="button primary" type="submit" disabled={connecting}>Conectar<Icon name="arrow" /></button></form>}
+      {error && <div className="connection-alert" role="alert"><Icon name="info" /><div><strong>No se han podido cargar los datos</strong><p>{error} No se mostrarán resultados sin una respuesta válida del servidor.</p></div><button onClick={() => setConnectionOpen(true)}>Revisar conexión<Icon name="arrow" size={14} /></button></div>}
+      <section className="top-section">
+        <div className="controls card">
+          <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+          <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+          <div className="referee-control"><label className="control-label" htmlFor="referee-mode">Factor Árbitro <strong>{refereeMode === 'auto' ? fmt(data?.factor_arbitro, 2) : Number(referee).toFixed(2)}</strong></label><div className="referee-input"><select id="referee-mode" disabled={loading} value={refereeMode} onChange={e => { changeSettings(); setRefereeMode(e.target.value) }}><option value="auto">Automático</option><option value="manual">Manual</option></select><input aria-label="Ajuste manual del árbitro" disabled={refereeMode === 'auto' || loading} type="range" min=".5" max="1.5" step=".05" value={referee} onChange={e => { changeSettings(); setReferee(e.target.value) }} /></div></div>
+          <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => { changeSettings(); setIterations(e.target.value) }}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+          <div className="control-actions"><button className="button secondary" disabled={loading || connecting} onClick={() => { generation.current++; setData(null); setReload(r => r + 1) }}><Icon name="refresh" />Actualizar</button><button className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
+        </div>
+        <div className="scoreboard card" aria-busy={loading}>
+          <div className="match-context">ANÁLISIS PREPARTIDO<span>/</span>{data ? 'Resultados del servidor' : 'Esperando simulación'}</div>
+          <div className="score-main"><div className="team"><Logo team={home} /><div><h2>{home?.nombre || 'Equipo local'}</h2><p>Local <b>·</b> {home?.formacion || 'Formación pendiente'}</p></div></div><div className="score"><span>xG SIMULADO</span><strong>{fmt(data?.xg.local, 2)}<i>–</i>{fmt(data?.xg.visitante, 2)}</strong><small>Goles esperados</small></div><div className="team away"><div><h2>{away?.nombre || 'Equipo visitante'}</h2><p>Visitante <b>·</b> {away?.formacion || 'Formación pendiente'}</p></div><Logo team={away} /></div></div>
+          <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
+          <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
+          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} /><span>{data?.arbitro_nombre ? `Árbitro: ${data.arbitro_nombre}` : 'Árbitro sin confirmar'}</span><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
+        </div>
+      </section>
+
+      <section className="lineup-section">
+        <div className="pitch-card card"><div className="section-heading"><div><span className="mini-bar" /><h2>Las dos alineaciones</h2></div><Icon name="pitch" size={17} /></div><div className="pitch-filters segmented">{['Ambos XI', 'Solo Barça', 'Solo Rival'].map(f => <button key={f} className={pitchFilter === f ? 'active' : ''} onClick={() => setPitchFilter(f)}>{f}</button>)}</div>
+          <div className="formation-header">{teamList.length ? teamList.map(team => <div key={team.id}><span>{team.nombre} <b>{team.formacion || 'Sin formación'}</b></span><Status state={team.alineacion_estado} /></div>) : <div><span>Local <b>vs</b> Visitante</span><span>Formaciones pendientes</span></div>}</div>
+          <div className={`pitch ${pitchFilter !== 'Ambos XI' ? 'single-team' : ''}`}><div className="pitch-markings"><div className="pitch-outline" /><div className="halfway" /><div className="center-circle" /><div className="center-dot" /><div className="penalty-area top" /><div className="penalty-area bottom" /><div className="goal-area top" /><div className="goal-area bottom" /><div className="penalty-arc top" /><div className="penalty-arc bottom" /></div>
+            {!data && <div className="pitch-empty"><span className="pitch-empty-icon"><Icon name="pitch" size={28} /></span><h3>El partido empieza con los datos.</h3><p>Conecta el servidor y ejecuta una simulación para ver los dos equipos sobre el campo.</p><span>LOCAL <i /> VISITANTE</span></div>}
+            {teamList.map((team, teamIndex) => <div key={team.id}>{positions(team).map(({ player, x, y }) => {
+              const both = pitchFilter === 'Ambos XI', top = both ? teamIndex === 0 ? y : 100 - y : 8 + (y - 8) * 2.3
+              const goal = player.mercados[markets[0]]?.probabilidad
+              const key = playerKey(team, player)
+              return <button key={key} className={`player-node ${selected === key ? 'selected' : ''} ${manual.some(m => playerKey(m.team, m.player) === key) ? 'excluded' : ''}`} style={{ left: `${both && teamIndex === 1 ? 100 - x : x}%`, top: `${top}%` }} onClick={() => setSelected(key)} aria-label={`Ver ${player.nombre}, ${team.nombre}`} aria-pressed={selected === key}><span className="player-avatar"><Portrait player={player} /><span className={`goal-badge ${goal != null && goal >= 70 ? 'high' : goal != null && goal >= 45 ? 'medium' : ''}`}>{fmt(goal, 0)}{goal != null && '%'}</span></span><span className="player-name">{player.nombre_corto}</span><span className="player-target">TaP {fmt(player.mercados[markets[2]]?.probabilidad, 0)}{player.mercados[markets[2]]?.probabilidad != null && '%'}</span></button>
+            })}{!team.titulares.length && <span className={`team-unavailable team-unavailable-${teamIndex}`}>{team.nombre}: titulares no disponibles</span>}</div>)}
+          </div><div className="pitch-footer"><span><i /> Probabilidad de gol</span><span>TaP: tiros a puerta</span><span>Selecciona cualquier jugador</span></div>
+        </div>
+        <div className="detail-column">
+          <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}</> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
+            <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
+          </div>
+          <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas automáticamente</h3>{autoBajas.length ? <div className="auto-bajas">{autoBajas.map(b => <div key={`${b.team.id}:${b.id}`}><strong>{b.nombre}</strong><span>{b.team.nombre} · {b.motivo || 'Motivo no informado'}</span></div>)}</div> : <p className="muted">{data ? 'El servidor no ha informado bajas automáticas.' : 'Pendiente de información del servidor.'}</p>}<h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
+          <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => setBench(value)}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => <button className={`substitute ${selected === playerKey(benchTeam, player) ? 'active' : ''}`} key={player.id} onClick={() => setSelected(playerKey(benchTeam, player))}><Portrait player={player} /><span className="substitute-info"><strong>{player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span><span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span><span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span></button>) : <Empty title="Sin suplentes disponibles" text="El banquillo aparecerá con la respuesta de la API." />}</div></div>
+        </div>
+      </section>
+      <section className="statistics-section"><div className="statistics-heading"><div><span className="eyebrow">EXPLORA LOS ESCENARIOS</span><h2>Cada probabilidad, en perspectiva.</h2></div><div className="probability-legend"><span><i className="green" />≥ 70%</span><span><i className="amber" />45–69.9%</span><span><i className="red" />&lt; 45%</span></div></div><div className="tabs" role="tablist" aria-label="Categorías de estadísticas">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
+        <div role="tabpanel" aria-label={tab}>
+          {tab === 'Jugadores' ? <><div className="players-filters"><label>Equipo<select value={playersFilter} onChange={e => setPlayersFilter(e.target.value)}>{['FC Barcelona', 'Rival', 'Ambos'].map(f => <option key={f}>{f}</option>)}</select></label><label>Mercado<select value={market} onChange={e => setMarket(e.target.value)}>{[markets[0], markets[2], markets[4], markets[5]].map(m => <option key={m}>{m}</option>)}</select></label></div>{marketPlayers.length ? <div className="metrics-grid">{marketPlayers.map(m => <MetricView key={playerKey(m.team, m.player)} title={m.player.nombre_corto} metric={m.player.mercados[market]}><button className="metric-player" onClick={() => setSelected(playerKey(m.team, m.player))} aria-label={`Ver detalle de ${m.player.nombre}`}><Portrait player={m.player} /><span>{m.team.nombre}</span></button></MetricView>)}</div> : <Empty title="Todavía no hay jugadores disponibles" text="Los mercados individuales se mostrarán al recibir las plantillas." />}</> : tab === 'Calculadora EV' ? <div className="ev-card card"><div><h3>¿Hay valor en la cuota?</h3><p>Introduce una probabilidad y una cuota para calcular su valor esperado.</p></div><label>Probabilidad (%)<input type="number" min="0" max="100" step=".1" value={evProbability} onChange={e => setEvProbability(e.target.value)} placeholder="0–100" /></label><label>Cuota ofrecida<input type="number" min="1" step=".01" value={odds} onChange={e => setOdds(e.target.value)} placeholder="@0.00" /></label><div className={`ev-result ${ev != null && ev >= 0 ? 'positive' : ''}`}><span>Valor esperado</span><strong>{ev == null ? '—' : `${ev.toFixed(2)}%`}</strong><small>Por cada 100 € de referencia</small></div></div> : stats?.length ? <div className="metrics-grid">{stats.map((metric, i) => <MetricView key={`${metric.titulo}:${i}`} metric={metric} />)}</div> : <div className="statistics-empty card"><Empty title={data ? 'El servidor no ha enviado este mercado' : 'Las probabilidades llegan con el partido'} text={data ? 'No se calcularán ni rellenarán estadísticas que no estén en la respuesta.' : 'Ejecuta una simulación para consultar las estadísticas y sus cuotas justas.'} icon="pitch" /></div>}
+        </div><div className="stats-footnote"><span><Icon name="info" size={13} />Datos de la API. Una probabilidad no garantiza un resultado.</span><span><i className={data ? 'green' : ''} />{data ? 'Respuesta recibida' : 'Sin resultados cargados'}</span></div>
+      </section>
+    </main><footer className="site-footer"><span className="footer-brand">barça<span>predict</span></span><span>El fútbol es impredecible. Entenderlo, no tanto.</span><span>Analítica independiente</span></footer>
+    {toast && <div className="toast" role="status"><Icon name="check" size={15} />{toast}<button aria-label="Cerrar notificación" onClick={() => setToast('')}><Icon name="close" size={13} /></button></div>}
+  </div>
+}

@@ -1,0 +1,550 @@
+"""FastAPI backend aligned with API_CONTRACT.md for the Barça Predict React/Vite UI."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import config
+from main import simular_partido
+from src.analytics.backtest import run_barca_backtest
+from src.analytics.ev_calculator import evaluar_cuotas
+from src.scrapers.cache_manager import CacheManager
+from src.scrapers.football_data import FootballDataClient, normalize_team_name
+from src.scrapers.player_stats import PlayerStatsClient
+
+logger = logging.getLogger(__name__)
+
+STATIC_DIR: Path = Path(__file__).resolve().parent / "static"
+ASSETS_DIR: Path = STATIC_DIR / "assets"
+
+app = FastAPI(
+    title="Barça Predict — Simulador Predictivo FC Barcelona",
+    version="0.3.0",
+    description="API REST para simulacion Monte Carlo y analitica predictiva del FC Barcelona.",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+if ASSETS_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_STATE: dict[str, Any] = {"last_sim": None}
+
+_POS_ORDER: dict[str, int] = {"GK": 0, "DEF": 1, "MID": 2, "FWD": 3}
+
+
+def _normalize_pos(pos: str) -> str:
+    p = (pos or "M").strip().upper()
+    if p.startswith("G"):
+        return "GK"
+    if p.startswith("D"):
+        return "DEF"
+    if p.startswith("F") or p.startswith("A"):
+        return "FWD"
+    return "MID"
+
+
+def _short_name(full_name: str) -> str:
+    parts = full_name.strip().split()
+    if len(parts) <= 1:
+        return full_name
+    if len(parts[-1]) <= 3 and len(parts) >= 2:
+        return " ".join(parts[-2:])
+    return parts[-1]
+
+
+def _fair_odds(p_0_1: float) -> float | None:
+    return round(1.0 / p_0_1, 2) if p_0_1 > 1e-6 else None
+
+
+def _pct(p_0_1: float) -> float:
+    return round(max(0.0, min(100.0, float(p_0_1) * 100.0)), 1)
+
+
+def _metric(
+    titulo: str,
+    prob_0_1: float | None,
+    cuota: float | None = None,
+    media: float | None = None,
+) -> dict[str, Any]:
+    if prob_0_1 is None:
+        return {"titulo": titulo, "probabilidad": None, "cuota": None, "media": media}
+    c = cuota if cuota is not None else _fair_odds(prob_0_1)
+    return {
+        "titulo": titulo,
+        "probabilidad": _pct(prob_0_1),
+        "cuota": round(c, 2) if c is not None else None,
+        "media": round(media, 2) if media is not None else None,
+    }
+
+
+def _gauge_metric(
+    key: str,
+    titulo: str,
+    flat_probs: dict[str, float],
+    media: float | None = None,
+) -> dict[str, Any]:
+    if key not in flat_probs:
+        return {"titulo": titulo, "probabilidad": None, "cuota": None, "media": media}
+    p = float(flat_probs[key])
+    return _metric(titulo, p, media=media)
+
+
+def _player_contract_payload(row: Any, line_state: str | None) -> dict[str, Any]:
+    pos = _normalize_pos(row.position)
+    pid = str(getattr(row, "athlete_id", "") or row.name)
+    mercados = {
+        "+0.5 Gol": _metric("+0.5 Gol", row.anytime_scorer_prob, row.anytime_scorer_odds, row.xg_sim_mean),
+        "+1.5 Goles": _metric("+1.5 Goles", row.brace_prob, row.brace_odds),
+        "+0.5 Tiros Puerta": _metric("+0.5 Tiros Puerta", row.sot_over_0_5_prob, row.sot_over_0_5_odds),
+        "+1.5 Tiros Puerta": _metric("+1.5 Tiros Puerta", row.sot_over_1_5_prob, row.sot_over_1_5_odds),
+        "+1.5 Tiros": _metric("+1.5 Tiros", row.shots_over_1_5_prob),
+        "+0.5 Tarjeta": _metric("+0.5 Tarjeta", row.card_over_0_5_prob, row.card_over_0_5_odds),
+    }
+    return {
+        "id": pid,
+        "nombre": row.name,
+        "nombre_corto": _short_name(row.name),
+        "jersey": str(getattr(row, "jersey", "") or ""),
+        "posicion": pos,
+        "headshot_url": str(getattr(row, "headshot_url", "") or ""),
+        "minutos": round(float(row.expected_minutes), 0),
+        "alineacion_estado": line_state,
+        "mercados": mercados,
+    }
+
+
+def _gk_contract_payload(entry: dict[str, Any], line_state: str | None) -> dict[str, Any]:
+    pid = str(entry.get("athlete_id") or entry["name"])
+    return {
+        "id": pid,
+        "nombre": entry["name"],
+        "nombre_corto": _short_name(entry["name"]),
+        "jersey": str(entry.get("jersey", "") or ""),
+        "posicion": "GK",
+        "headshot_url": str(entry.get("headshot_url", "") or ""),
+        "minutos": round(float(entry.get("minutes", 90.0)), 0),
+        "alineacion_estado": line_state,
+        "mercados": {
+            "+0.5 Gol": _metric("+0.5 Gol", 0.0),
+            "+1.5 Goles": _metric("+1.5 Goles", 0.0),
+            "+0.5 Tiros Puerta": _metric("+0.5 Tiros Puerta", 0.0),
+            "+1.5 Tiros Puerta": _metric("+1.5 Tiros Puerta", 0.0),
+            "+1.5 Tiros": _metric("+1.5 Tiros", 0.0),
+            "+0.5 Tarjeta": _metric("+0.5 Tarjeta", 0.04),
+        },
+    }
+
+
+def _sort_starters_gk_to_fwd(starters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(starters, key=lambda p: _POS_ORDER.get(p["posicion"], 2))
+
+
+def _get_cached_backtest_metrics(cache: CacheManager) -> list[dict[str, Any]]:
+    cached = cache.load_json("backtest_summary_25", ttl_hours=12.0, allow_stale=False)
+    if cached.is_hit and isinstance(cached.data, list):
+        return cached.data
+
+    try:
+        fd = FootballDataClient(cache=cache)
+        df, _ = fd.fetch_seasons(
+            [config.PREVIOUS_TEMPORADA, config.DEFAULT_TEMPORADA],
+            competicion=config.DEFAULT_COMPETICION,
+        )
+        summary = run_barca_backtest(df, temporada=None, last_n=25, n_simulations=15_000)
+        # Convert calibration rates into 0-100 accuracy/hit metrics for circular gauges
+        hit_1x2 = sum(
+            1
+            for m in summary.matches
+            if (
+                (m.actual_1x2 == "1" and m.p_home >= max(m.p_draw, m.p_away))
+                or (m.actual_1x2 == "X" and m.p_draw >= max(m.p_home, m.p_away))
+                or (m.actual_1x2 == "2" and m.p_away >= max(m.p_home, m.p_draw))
+            )
+        ) / max(1, summary.n_matches)
+        hit_o25 = sum(
+            1
+            for m in summary.matches
+            if ((m.p_over_2_5 >= 0.5) == m.actual_over_2_5)
+        ) / max(1, summary.n_matches)
+        hit_btts = sum(
+            1
+            for m in summary.matches
+            if ((m.p_btts >= 0.5) == m.actual_btts)
+        ) / max(1, summary.n_matches)
+
+        metrics = [
+            _metric(f"Acierto 1X2 ({summary.n_matches}p)", hit_1x2, media=summary.mean_brier_1x2),
+            _metric(f"Acierto Over 2.5 ({summary.n_matches}p)", hit_o25, media=summary.mean_brier_over_2_5),
+            _metric(f"Acierto BTTS ({summary.n_matches}p)", hit_btts, media=summary.mean_brier_btts),
+            _metric("Calibracion Log-Loss", max(0.0, 1.0 - summary.mean_log_loss_1x2 / 1.5), media=summary.mean_log_loss_1x2),
+        ]
+        cache.save_json("backtest_summary_25", metrics)
+        return metrics
+    except Exception as exc:
+        logger.warning("Failed computing backtest metrics: %s", exc)
+        return []
+
+
+class ManualExclusion(BaseModel):
+    equipo_id: str
+    jugador_id: str
+
+
+class SimulateRequest(BaseModel):
+    rival_id: str = "Deportivo La Coruna"
+    barca_local: bool = False
+    simulaciones: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    factor_arbitro: float | None = Field(default=None, ge=0.5, le=2.0)
+    bajas_manuales: list[ManualExclusion] = Field(default_factory=list)
+    alineacion_barca: list[str] | None = None
+    forzar_actualizacion: bool = False
+
+
+class EVRequest(BaseModel):
+    cuotas: dict[str, float]
+    flat_probs: dict[str, float] | None = None
+
+
+class BacktestRequest(BaseModel):
+    n_partidos: int = Field(default=25, ge=5, le=50)
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Frontend index.html not found")
+    return FileResponse(index_path)
+
+
+@app.get("/favicon.png", include_in_schema=False)
+def serve_favicon() -> FileResponse:
+    fav = STATIC_DIR / "favicon.png"
+    if not fav.exists():
+        raise HTTPException(status_code=404, detail="favicon.png not found")
+    return FileResponse(fav)
+
+
+@app.get("/api/meta")
+def get_meta() -> dict[str, Any]:
+    cache = CacheManager()
+    fd_client = FootballDataClient(cache=cache)
+    ps_client = PlayerStatsClient(cache=cache)
+
+    matches_df, _ = fd_client.fetch_seasons(
+        [config.PREVIOUS_TEMPORADA, config.DEFAULT_TEMPORADA],
+        competicion=config.DEFAULT_COMPETICION,
+    )
+    curr = matches_df[matches_df["Season"] == config.DEFAULT_TEMPORADA]
+    if curr.empty:
+        curr = matches_df
+
+    team_names = sorted({str(t) for t in curr["HomeTeam"].unique()})
+    if "Barcelona" not in team_names:
+        team_names.insert(0, "Barcelona")
+
+    equipos: list[dict[str, str]] = []
+    for name in team_names:
+        try:
+            _, logo = ps_client.get_espn_team_id_and_logo(name)
+        except Exception:
+            logo = ""
+        equipos.append({"id": name, "nombre": name, "logo_url": logo})
+
+    return {
+        "barca_id": "Barcelona",
+        "equipos": equipos,
+    }
+
+
+@app.post("/api/simulate")
+def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
+    cache = CacheManager()
+    ps_client = PlayerStatsClient(cache=cache)
+
+    # Resolve manual exclusions sent as {equipo_id, jugador_id}
+    barca_exclusions: list[str] = []
+    if req.bajas_manuales:
+        barca_squad, _ = ps_client.fetch_team_players("Barcelona", temporada=config.DEFAULT_TEMPORADA)
+        id_to_name = {p.athlete_id: p.name for p in barca_squad if p.athlete_id}
+        for item in req.bajas_manuales:
+            if item.equipo_id == "Barcelona":
+                barca_exclusions.append(id_to_name.get(item.jugador_id, item.jugador_id))
+
+    try:
+        resultados = simular_partido(
+            rival=req.rival_id,
+            barca_es_local=req.barca_local,
+            competicion=config.DEFAULT_COMPETICION,
+            temporada=config.DEFAULT_TEMPORADA,
+            arbitro=req.factor_arbitro,
+            alineacion_barca=req.alineacion_barca,
+            excluir_jugadores=barca_exclusions or None,
+            n_simulaciones=req.simulaciones,
+            mostrar_reporte=False,
+            force_refresh=req.forzar_actualizacion,
+        )
+    except Exception as exc:
+        logger.exception("Simulation failed")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _STATE["last_sim"] = resultados
+
+    meta = resultados["meta"]
+    mi = resultados.get("match_info", {})
+    lu = resultados.get("lineup_summary", {})
+    flat = resultados["flat_probs"]
+
+    home = meta["home_team"]
+    away = meta["away_team"]
+    barca_local = bool(meta["barca_is_home"])
+    rival_name = away if barca_local else home
+    alineacion_estado = mi.get("alineacion_estado")
+
+    # Build Barcelona Team payload
+    barca_map = {p.name: _player_contract_payload(p, alineacion_estado) for p in resultados["barca_players"]}
+    barca_titulares = _sort_starters_gk_to_fwd([
+        barca_map[s["name"]] if s["name"] in barca_map else _gk_contract_payload(s, alineacion_estado)
+        for s in lu.get("starters", [])
+    ])
+    barca_suplentes = [
+        barca_map[s["name"]]
+        for s in lu.get("subs", [])
+        if s["name"] in barca_map
+    ]
+    barca_bajas = [
+        {"id": b["name"], "nombre": b["name"], "motivo": b.get("motivo", "Baja")}
+        for b in lu.get("bajas_detectadas", [])
+    ]
+
+    # Build Rival Team payload
+    rival_map = {p.name: _player_contract_payload(p, alineacion_estado) for p in resultados.get("rival_players", [])}
+    rival_titulares = _sort_starters_gk_to_fwd([
+        rival_map[s["name"]] if s["name"] in rival_map else _gk_contract_payload(s, alineacion_estado)
+        for s in lu.get("rival_starters", [])
+    ])
+    rival_suplentes = [
+        rival_map[s["name"]]
+        for s in lu.get("rival_subs", [])
+        if s["name"] in rival_map
+    ]
+    rival_bajas = [
+        {"id": b["name"], "nombre": b["name"], "motivo": b.get("motivo", "Baja")}
+        for b in lu.get("rival_bajas_detectadas", [])
+    ]
+
+    res_1x2 = resultados["result_markets"][:3]
+    p_home_01 = res_1x2[0].probability
+    p_draw_01 = res_1x2[1].probability
+    p_away_01 = res_1x2[2].probability
+
+    barca_xg = meta["expected_goals_home"] if barca_local else meta["expected_goals_away"]
+    rival_xg = meta["expected_goals_away"] if barca_local else meta["expected_goals_home"]
+    tot_xg = barca_xg + rival_xg
+
+    barca_corners = meta["expected_corners_home"] if barca_local else meta["expected_corners_away"]
+    rival_corners = meta["expected_corners_away"] if barca_local else meta["expected_corners_home"]
+    tot_corners = barca_corners + rival_corners
+
+    barca_sot = meta["expected_sot_home"] if barca_local else meta["expected_sot_away"]
+    barca_cards = meta["expected_cards_home"] if barca_local else meta["expected_cards_away"]
+    rival_cards = meta["expected_cards_away"] if barca_local else meta["expected_cards_home"]
+    tot_cards = barca_cards + rival_cards
+
+    barca_win_key = f"1 ({home})" if barca_local else f"2 ({away})"
+    rival_win_key = f"2 ({away})" if barca_local else f"1 ({home})"
+    dc_barca_key = "1X" if barca_local else "X2"
+    barca_corners_win_key = f"Ganador Corners 1 ({home})" if barca_local else f"Ganador Corners 2 ({away})"
+
+    estadisticas = {
+        "Goles y Partido": [
+            _gauge_metric(barca_win_key, "Victoria Barça", flat, barca_xg),
+            _gauge_metric("X (Empate)", "Empate", flat),
+            _gauge_metric(rival_win_key, f"Victoria {rival_name}", flat, rival_xg),
+            _gauge_metric(dc_barca_key, f"Doble Oportunidad {dc_barca_key}", flat),
+            _gauge_metric("Total Over 0.5", "+0.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("Total Over 1.5", "+1.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("Total Over 2.5", "+2.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("Total Over 3.5", "+3.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("BTTS Si", "Ambos Marcan (BTTS)", flat),
+            _gauge_metric("Barcelona Over 1.5", "Barça +1.5 Goles", flat, barca_xg),
+            _gauge_metric("Barcelona Over 2.5", "Barça +2.5 Goles", flat, barca_xg),
+            _gauge_metric(f"{rival_name} Over 0.5", f"{rival_name} +0.5 Goles", flat, rival_xg),
+            _gauge_metric("1T Over 0.5", "1a Mitad +0.5 Goles", flat),
+            _gauge_metric("1T Over 1.5", "1a Mitad +1.5 Goles", flat),
+            _gauge_metric("Barcelona AH -1.5", "Handicap Barça -1.5", flat),
+        ],
+        "Córners": [
+            _gauge_metric("Corners Over 7.5", "+7.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Over 8.5", "+8.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Over 9.5", "+9.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Over 10.5", "+10.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Barcelona Corners Over 4.5", "Barça +4.5 Córners", flat, barca_corners),
+            _gauge_metric("Barcelona Corners Over 5.5", "Barça +5.5 Córners", flat, barca_corners),
+            _gauge_metric("Barcelona Corners Over 6.5", "Barça +6.5 Córners", flat, barca_corners),
+            _gauge_metric(f"{rival_name} Corners Over 2.5", f"{rival_name} +2.5 Córners", flat, rival_corners),
+            _gauge_metric(barca_corners_win_key, "Barça Más Córners", flat),
+        ],
+        "Tiros y Tarjetas": [
+            _gauge_metric("Barcelona Tiros a Puerta Over 4.5", "Barça +4.5 Tiros a Puerta", flat, barca_sot),
+            _gauge_metric("Barcelona Tiros a Puerta Over 5.5", "Barça +5.5 Tiros a Puerta", flat, barca_sot),
+            _gauge_metric("Barcelona Tiros a Puerta Over 6.5", "Barça +6.5 Tiros a Puerta", flat, barca_sot),
+            _gauge_metric("Tarjetas Totales Over 3.5", "+3.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Tarjetas Totales Over 4.5", "+4.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Tarjetas Totales Over 5.5", "+5.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Barcelona Tarjetas Over 1.5", "Barça +1.5 Tarjetas", flat, barca_cards),
+            _gauge_metric(f"{rival_name} Tarjetas Over 2.5", f"{rival_name} +2.5 Tarjetas", flat, rival_cards),
+        ],
+        "Marcadores Exactos": [
+            _metric(f"Marcador {m.market}", m.probability, m.fair_odds)
+            for m in resultados["exact_scores"]
+        ],
+    }
+
+    ds = resultados["data_sources"]
+    fuentes = [
+        f"Equipo: {ds['equipo']}",
+        f"Jugadores Barça: {ds['jugadores_barca']}",
+        f"Jugadores Rival: {ds['jugadores_rival']}",
+    ]
+
+    arbitro_nombre = (
+        mi.get("arbitro_nombre")
+        if mi.get("arbitro_estado") == "confirmado"
+        else None
+    )
+
+    return {
+        "barca": {
+            "id": "Barcelona",
+            "nombre": "Barcelona",
+            "logo_url": mi.get("barca_logo", ""),
+            "formacion": mi.get("barca_formacion", "4-3-3"),
+            "alineacion_estado": alineacion_estado,
+            "titulares": barca_titulares,
+            "suplentes": barca_suplentes,
+            "bajas": barca_bajas,
+        },
+        "rival": {
+            "id": rival_name,
+            "nombre": rival_name,
+            "logo_url": mi.get("rival_logo", ""),
+            "formacion": mi.get("rival_formacion", "4-4-2"),
+            "alineacion_estado": alineacion_estado,
+            "titulares": rival_titulares,
+            "suplentes": rival_suplentes,
+            "bajas": rival_bajas,
+        },
+        "barca_local": barca_local,
+        "barca_logo": mi.get("barca_logo", ""),
+        "rival_logo": mi.get("rival_logo", ""),
+        "alineacion_estado": alineacion_estado,
+        "arbitro_nombre": arbitro_nombre,
+        "factor_arbitro": mi.get("factor_arbitro_usado", 1.0),
+        "xg": {
+            "local": round(meta["expected_goals_home"], 2),
+            "visitante": round(meta["expected_goals_away"], 2),
+        },
+        "probabilidades": {
+            "local": _pct(p_home_01),
+            "empate": _pct(p_draw_01),
+            "visitante": _pct(p_away_01),
+        },
+        "simulaciones": meta["n_simulations"],
+        "tiempo_ejecucion": round(meta["elapsed_seconds"], 3),
+        "fuentes": fuentes,
+        "estadisticas": estadisticas,
+        "backtest": _get_cached_backtest_metrics(cache),
+    }
+
+
+@app.post("/api/ev")
+def ev_endpoint(req: EVRequest) -> dict[str, Any]:
+    flat = req.flat_probs
+    if flat is None:
+        last = _STATE.get("last_sim")
+        if last is None:
+            raise HTTPException(
+                status_code=400,
+                detail="No hay simulacion previa ni flat_probs en la peticion.",
+            )
+        flat = last["flat_probs"]
+
+    try:
+        evals = evaluar_cuotas({"flat_probs": flat}, req.cuotas)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "results": [
+            {
+                "market": e.market,
+                "model_prob": round(e.model_prob, 4),
+                "fair_odds": round(e.fair_odds, 2) if e.fair_odds else None,
+                "bookie_odds": round(e.bookie_odds, 2),
+                "edge_pct": round(e.edge_pct, 2),
+                "ev_pct": round(e.ev_pct, 2),
+                "is_value": e.is_value,
+            }
+            for e in evals
+        ]
+    }
+
+
+@app.post("/api/backtest")
+def backtest_endpoint(req: BacktestRequest) -> dict[str, Any]:
+    fd = FootballDataClient(cache=CacheManager())
+    df, _ = fd.fetch_seasons(
+        [config.PREVIOUS_TEMPORADA, config.DEFAULT_TEMPORADA],
+        competicion=config.DEFAULT_COMPETICION,
+    )
+    summary = run_barca_backtest(
+        df,
+        temporada=None,
+        last_n=req.n_partidos,
+        n_simulations=25_000,
+    )
+    return {
+        "n_matches": summary.n_matches,
+        "mean_brier_1x2": round(summary.mean_brier_1x2, 4),
+        "mean_log_loss_1x2": round(summary.mean_log_loss_1x2, 4),
+        "mean_brier_over_2_5": round(summary.mean_brier_over_2_5, 4),
+        "mean_brier_btts": round(summary.mean_brier_btts, 4),
+        "mean_goal_bias": round(summary.mean_goal_bias, 4),
+        "mean_barca_goal_bias": round(summary.mean_barca_goal_bias, 4),
+        "matches": [
+            {
+                "date": m.date,
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "actual_score": m.actual_score,
+                "actual_1x2": m.actual_1x2,
+                "p_home": round(m.p_home, 4),
+                "p_draw": round(m.p_draw, 4),
+                "p_away": round(m.p_away, 4),
+                "brier_1x2": round(m.brier_1x2, 4),
+                "log_loss_1x2": round(m.log_loss_1x2, 4),
+                "brier_over_2_5": round(m.brier_over_2_5, 4),
+                "brier_btts": round(m.brier_btts, 4),
+                "goal_bias": round(m.goal_bias, 2),
+            }
+            for m in summary.matches
+        ],
+    }

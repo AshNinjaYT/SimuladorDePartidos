@@ -107,13 +107,19 @@ class PlayerStats:
     injured: bool = False
     source: str = "unknown"
     xg_is_pure: bool = False
+    athlete_id: str = ""
+    jersey: str = ""
+    headshot_url: str = ""
+    injury_status: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PlayerStats:
-        return cls(**data)
+        valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        return cls(**filtered)
 
 
 def describe_player_source(source: str, players: list[PlayerStats] | None = None) -> str:
@@ -182,6 +188,7 @@ class PlayerStatsClient:
         self.cache = cache or CacheManager()
         self.timeout = timeout
         self._espn_team_map: dict[str, str] | None = None
+        self._espn_logo_map: dict[str, str] = {}
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -324,11 +331,18 @@ class PlayerStatsClient:
                 data = resp.json()
 
             mapping: dict[str, str] = {}
+            logo_map: dict[str, str] = {}
             leagues = data.get("sports", [{}])[0].get("leagues", [{}])
             teams = leagues[0].get("teams", []) if leagues else []
             for entry in teams:
                 t = entry.get("team", {})
                 tid = str(t.get("id", ""))
+                logos = t.get("logos", []) or []
+                logo_href = str(logos[0].get("href", "")) if logos else (
+                    f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png" if tid else ""
+                )
+                if tid and logo_href:
+                    logo_map[tid] = logo_href
                 for candidate in (
                     t.get("displayName", ""),
                     t.get("shortDisplayName", ""),
@@ -340,6 +354,7 @@ class PlayerStatsClient:
                         mapping[norm.lower()] = tid
                         mapping[candidate.lower()] = tid
             self._espn_team_map = mapping
+            self._espn_logo_map = logo_map
 
         key = canonical_team.lower()
         if key in self._espn_team_map:
@@ -348,6 +363,15 @@ class PlayerStatsClient:
             if key in k or k in key:
                 return v
         raise ValueError(f"Team '{canonical_team}' not found in ESPN LaLiga teams list")
+
+    def get_espn_team_id_and_logo(self, team: str) -> tuple[str, str]:
+        """Return (espn_team_id, logo_url) for a canonical or raw team name."""
+        canonical = normalize_team_name(team)
+        tid = self._resolve_espn_team_id(canonical)
+        logo = self._espn_logo_map.get(
+            tid, f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png"
+        )
+        return tid, logo
 
     def _fetch_espn(self, canonical_team: str) -> list[PlayerStats]:
         team_id = self._resolve_espn_team_id(canonical_team)
@@ -366,10 +390,22 @@ class PlayerStatsClient:
         for a in athletes:
             name = str(a.get("displayName", "Unknown"))
             pos = str(a.get("position", {}).get("abbreviation", "M"))[:1].upper() or "M"
+            athlete_id = str(a.get("id", "") or "")
+            jersey = str(a.get("jersey", "") or "")
+            headshot_obj = a.get("headshot") or {}
+            headshot_url = str(headshot_obj.get("href", "") or "")
+            if not headshot_url and athlete_id:
+                headshot_url = f"https://a.espncdn.com/i/headshots/soccer/players/full/{athlete_id}.png"
+
             injuries = a.get("injuries", []) or []
             injured = any(
-                str(inj.get("status", "")).lower() in ("out", "injured", "doubtful")
+                str(inj.get("status", "")).lower() in ("out", "injured", "doubtful", "suspended")
                 for inj in injuries
+            )
+            injury_status = (
+                "; ".join(str(inj.get("status", "")) for inj in injuries if inj.get("status"))
+                if injuries
+                else ""
             )
 
             cats = {
@@ -428,6 +464,10 @@ class PlayerStatsClient:
                     injured=injured,
                     source="espn_api",
                     xg_is_pure=False,
+                    athlete_id=athlete_id,
+                    jersey=jersey,
+                    headshot_url=headshot_url,
+                    injury_status=injury_status,
                 )
             )
 

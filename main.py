@@ -26,10 +26,10 @@ from src.scrapers.football_data import (
     describe_team_source,
     normalize_team_name,
 )
+from src.scrapers.match_context import MatchContextClient
 from src.scrapers.player_stats import (
     PlayerStatsClient,
     describe_player_source,
-    select_probable_lineup,
 )
 from src.simulation.monte_carlo import simulate_match_vectorized
 from src.simulation.player_sim import simulate_team_players_vectorized
@@ -83,16 +83,6 @@ def simular_partido(
     home_team = "Barcelona" if barca_es_local else rival_canon
     away_team = rival_canon if barca_es_local else "Barcelona"
 
-    referee_factor = _resolve_referee_factor(arbitro)
-    expectations = estimate_match_expectations(
-        matches_df=matches_df,
-        home_team=home_team,
-        away_team=away_team,
-        current_season=temporada,
-        referee_factor=referee_factor,
-    )
-    dispersions = estimate_league_dispersions(matches_df)
-
     # Fetch player stats for Barcelona and rival
     barca_players, barca_src = ps_client.fetch_team_players(
         "Barcelona", temporada=temporada, force_refresh=force_refresh
@@ -105,6 +95,32 @@ def simular_partido(
         logger.warning("Could not load player stats for %s: %s", rival_canon, exc)
         rival_players, rival_src = [], "unavailable"
 
+    # Fetch real-world match context (event, referee, injuries, confirmed/probable XI for BOTH teams)
+    ctx_client = MatchContextClient(cache=cache, player_client=ps_client)
+    match_ctx = ctx_client.fetch_match_context(
+        rival=rival_canon,
+        barca_es_local=barca_es_local,
+        barca_squad=barca_players,
+        rival_squad=rival_players,
+        excluir_jugadores=excluir_jugadores,
+        alineacion_barca=alineacion_barca,
+        force_refresh=force_refresh,
+    )
+
+    referee_factor = (
+        match_ctx.factor_arbitro_auto
+        if arbitro is None
+        else _resolve_referee_factor(arbitro)
+    )
+    expectations = estimate_match_expectations(
+        matches_df=matches_df,
+        home_team=home_team,
+        away_team=away_team,
+        current_season=temporada,
+        referee_factor=referee_factor,
+    )
+    dispersions = estimate_league_dispersions(matches_df)
+
     # Run match simulation
     match_sim = simulate_match_vectorized(
         expectations=expectations,
@@ -114,14 +130,12 @@ def simular_partido(
         seed=seed,
     )
 
-    # Run correlated player simulations
-    barca_starters, barca_subs, barca_excluded = select_probable_lineup(
-        barca_players,
-        alineacion_barca=alineacion_barca,
-        excluir_jugadores=excluir_jugadores,
-        n_subs=4,
-    )
+    # Run correlated player simulations for BOTH teams (Multinomial goals, SOT, and shots)
+    barca_starters = match_ctx.barca_lineup.starters
+    barca_subs = match_ctx.barca_lineup.subs
     barca_goals_sim = match_sim.goals_ft_home if barca_es_local else match_sim.goals_ft_away
+    barca_sot_sim = match_sim.sot_home if barca_es_local else match_sim.sot_away
+    barca_shots_sim = match_sim.shots_home if barca_es_local else match_sim.shots_away
     rival_conceded_factor = (
         expectations.away_shots_conceded_factor
         if barca_es_local
@@ -132,15 +146,20 @@ def simular_partido(
         team_goals_sim=barca_goals_sim,
         starters_with_mins=barca_starters,
         subs_with_mins=barca_subs,
+        team_sot_sim=barca_sot_sim,
+        team_shots_sim=barca_shots_sim,
         opponent_shots_conceded_factor=rival_conceded_factor,
         referee_factor=referee_factor,
         seed=seed,
     )
 
     rival_players_sim = None
-    if rival_players:
-        rival_starters, rival_subs, _ = select_probable_lineup(rival_players, n_subs=3)
+    rival_starters = match_ctx.rival_lineup.starters
+    rival_subs = match_ctx.rival_lineup.subs
+    if rival_starters:
         rival_goals_sim = match_sim.goals_ft_away if barca_es_local else match_sim.goals_ft_home
+        rival_sot_sim = match_sim.sot_away if barca_es_local else match_sim.sot_home
+        rival_shots_sim = match_sim.shots_away if barca_es_local else match_sim.shots_home
         barca_conceded_factor = (
             expectations.home_shots_conceded_factor
             if barca_es_local
@@ -151,6 +170,8 @@ def simular_partido(
             team_goals_sim=rival_goals_sim,
             starters_with_mins=rival_starters,
             subs_with_mins=rival_subs,
+            team_sot_sim=rival_sot_sim,
+            team_shots_sim=rival_shots_sim,
             opponent_shots_conceded_factor=barca_conceded_factor,
             referee_factor=referee_factor,
             seed=(seed + 1) if seed is not None else None,
@@ -168,16 +189,69 @@ def simular_partido(
         "jugadores_rival": describe_player_source(rival_src, rival_players),
     }
     resultados["data_sources"] = data_sources
+    resultados["match_info"] = {
+        "event_id": match_ctx.event_id,
+        "fecha": match_ctx.fecha,
+        "competicion": competicion,
+        "arbitro_estado": match_ctx.arbitro_estado,
+        "arbitro_nombre": match_ctx.arbitro_nombre,
+        "factor_arbitro_usado": referee_factor,
+        "alineacion_estado": match_ctx.alineacion_estado,
+        "barca_logo": match_ctx.barca_lineup.logo_url,
+        "rival_logo": match_ctx.rival_lineup.logo_url,
+        "barca_formacion": match_ctx.barca_lineup.formation,
+        "rival_formacion": match_ctx.rival_lineup.formation,
+    }
     resultados["lineup_summary"] = {
         "starters": [
-            {"name": p.name, "position": p.position, "minutes": m}
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": m,
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
             for p, m in barca_starters
         ],
         "subs": [
-            {"name": p.name, "position": p.position, "minutes": m}
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": m,
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
             for p, m in barca_subs
         ],
-        "excluded": barca_excluded,
+        "excluded": match_ctx.barca_lineup.bajas_manuales
+        + [b["name"] for b in match_ctx.barca_lineup.bajas_detectadas],
+        "bajas_detectadas": match_ctx.barca_lineup.bajas_detectadas,
+        "bajas_manuales": match_ctx.barca_lineup.bajas_manuales,
+        "rival_starters": [
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": m,
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
+            for p, m in rival_starters
+        ],
+        "rival_subs": [
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": m,
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
+            for p, m in rival_subs
+        ],
+        "rival_bajas_detectadas": match_ctx.rival_lineup.bajas_detectadas,
     }
 
     ev_results = evaluar_cuotas(resultados, cuotas_casa) if cuotas_casa else None

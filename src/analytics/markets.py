@@ -49,6 +49,9 @@ class PlayerMarketRow:
     card_over_0_5_odds: float | None
     assist_over_0_5_prob: float
     assist_over_0_5_odds: float | None
+    jersey: str = ""
+    headshot_url: str = ""
+    athlete_id: str = ""
 
 
 def _prob(mask: np.ndarray) -> float:
@@ -112,6 +115,9 @@ def _aggregate_player(p: PlayerSimResult) -> PlayerMarketRow:
         card_over_0_5_odds=_fair_odds(p_card),
         assist_over_0_5_prob=p_ast,
         assist_over_0_5_odds=_fair_odds(p_ast),
+        jersey=p.jersey,
+        headshot_url=p.headshot_url,
+        athlete_id=p.athlete_id,
     )
 
 
@@ -215,10 +221,11 @@ def compute_all_markets(
         _outcome(f"Corners Over {line}", tot_corners > line, float(np.mean(tot_corners)))
         for line in (7.5, 8.5, 9.5, 10.5)
     ]
-    for line in (3.5, 4.5, 5.5, 6.5):
-        corners_markets.append(
-            _outcome(f"Barcelona Corners Over {line}", barca_corners > line, float(np.mean(barca_corners)))
-        )
+    for line in (2.5, 3.5, 4.5, 5.5, 6.5):
+        if line >= 3.5:
+            corners_markets.append(
+                _outcome(f"Barcelona Corners Over {line}", barca_corners > line, float(np.mean(barca_corners)))
+            )
         corners_markets.append(
             _outcome(f"{rival_name} Corners Over {line}", rival_corners > line, float(np.mean(rival_corners)))
         )
@@ -250,6 +257,10 @@ def compute_all_markets(
         sot_markets.append(_outcome(f"Tiros a Puerta Totales Over {line}", tot_sot > line, float(np.mean(tot_sot))))
     for line in _dynamic_lines(barca_sot):
         sot_markets.append(_outcome(f"Barcelona Tiros a Puerta Over {line}", barca_sot > line, float(np.mean(barca_sot))))
+    for line in (4.5, 5.5, 6.5):
+        key = f"Barcelona Tiros a Puerta Over {line}"
+        if not any(m.market == key for m in sot_markets):
+            sot_markets.append(_outcome(key, barca_sot > line, float(np.mean(barca_sot))))
     for line in _dynamic_lines(rival_sot):
         sot_markets.append(_outcome(f"{rival_name} Tiros a Puerta Over {line}", rival_sot > line, float(np.mean(rival_sot))))
 
@@ -284,11 +295,7 @@ def compute_all_markets(
         else []
     )
     rival_player_rows = (
-        sorted(
-            [_aggregate_player(p) for p in rival_players_sim.players if p.position != "G"],
-            key=lambda r: r.anytime_scorer_prob,
-            reverse=True,
-        )[:6]
+        [_aggregate_player(p) for p in rival_players_sim.players if p.position != "G"]
         if rival_players_sim
         else []
     )
