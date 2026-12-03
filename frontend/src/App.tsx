@@ -205,7 +205,15 @@ export default function App() {
   const [swapOpen, setSwapOpen] = useState(false)
   const [benchPromoteId, setBenchPromoteId] = useState<string | null>(null)
   const [refreshingLineup, setRefreshingLineup] = useState(false)
+  const [hasUnappliedChanges, setHasUnappliedChanges] = useState(false)
   const [search, setSearch] = useState('')
+  const overridesRef = useRef({
+    manual: [] as Member[],
+    altas: [] as AltaManual[],
+    barcaOverrides: [] as XiOverride[],
+    rivalOverrides: [] as XiOverride[],
+  })
+  overridesRef.current = { manual, altas, barcaOverrides, rivalOverrides }
   const [pitchFilter, setPitchFilter] = useState('Ambos XI')
   const [bench, setBench] = useState('barca')
   const [tab, setTab] = useState(tabs[0])
@@ -268,21 +276,37 @@ export default function App() {
   const unavailable = (member: Member) => autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id)
   const addManual = (member: Member) => {
     if (loading) return
-    if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !unavailable(member)) setManual([...manual, member])
+    if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !unavailable(member)) {
+      const next = [...manual, member]
+      overridesRef.current.manual = next
+      setManual(next)
+      setHasUnappliedChanges(true)
+    }
     setSearch('')
   }
   const addAlta = (team: Team, b: { id: string; nombre: string }) => {
     if (loading) return
     if (!altas.some(a => a.teamId === team.id && a.nombre === b.nombre)) {
-      setAltas([...altas, { teamId: team.id, teamName: team.nombre, id: b.id, nombre: b.nombre }])
+      const next = [...altas, { teamId: team.id, teamName: team.nombre, id: b.id, nombre: b.nombre }]
+      overridesRef.current.altas = next
+      setAltas(next)
+      setHasUnappliedChanges(true)
     }
   }
   const applyLocalSwap = (team: Team, outPlayer: Player, inPlayer: Player) => {
     if (!data || outPlayer.nombre === inPlayer.nombre) return
     const isBarca = team.id === data.barca.id
     const op: XiOverride = { out: outPlayer.nombre, in: inPlayer.nombre }
-    if (isBarca) setBarcaOverrides(prev => [...prev, op])
-    else setRivalOverrides(prev => [...prev, op])
+    if (isBarca) {
+      const next = [...overridesRef.current.barcaOverrides, op]
+      overridesRef.current.barcaOverrides = next
+      setBarcaOverrides(next)
+    } else {
+      const next = [...overridesRef.current.rivalOverrides, op]
+      overridesRef.current.rivalOverrides = next
+      setRivalOverrides(next)
+    }
+    setHasUnappliedChanges(true)
 
     const patchTeam = (t: Team): Team => {
       const outIdx = t.titulares.findIndex(p => p.nombre === outPlayer.nombre)
@@ -307,7 +331,11 @@ export default function App() {
     setBenchPromoteId(null)
   }
   const hasPendingChanges = manual.length > 0 || altas.length > 0 || barcaOverrides.length > 0 || rivalOverrides.length > 0
-  const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setAltas([]); setBarcaOverrides([]); setRivalOverrides([]); setSwapOpen(false); setBenchPromoteId(null); setError('') }
+  const changeSettings = () => {
+    generation.current++
+    overridesRef.current = { manual: [], altas: [], barcaOverrides: [], rivalOverrides: [] }
+    setData(null); setSelected(''); setManual([]); setAltas([]); setBarcaOverrides([]); setRivalOverrides([]); setHasUnappliedChanges(false); setSwapOpen(false); setBenchPromoteId(null); setError('')
+  }
   async function simulateMatch(opts?: { rivalId?: string; isLocal?: boolean; eventId?: string | null; compSlug?: string; metaObj?: Meta; forceRefresh?: boolean; clearOverrides?: boolean }) {
     const m = opts?.metaObj || meta
     const rId = opts?.rivalId ?? opponent
@@ -315,29 +343,33 @@ export default function App() {
     const current = ++generation.current
     const resetManual = Boolean(opts?.clearOverrides)
     if (resetManual) {
+      overridesRef.current = { manual: [], altas: [], barcaOverrides: [], rivalOverrides: [] }
       setManual([])
       setAltas([])
       setBarcaOverrides([])
       setRivalOverrides([])
+      setHasUnappliedChanges(false)
       setSwapOpen(false)
       setBenchPromoteId(null)
     }
+    const activeOverrides = overridesRef.current
     setLoading(true); setError('')
     try {
       const result = parseSimulation(await requestApi(base, '/api/simulate', {
         rival_id: rId,
         barca_local: opts?.isLocal ?? (venue === 'local'),
         simulaciones: Number(iterations),
-        bajas_manuales: resetManual ? [] : manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
-        altas_manuales: resetManual ? [] : altas.map(a => ({ equipo_id: a.teamId, jugador_id: a.nombre })),
-        barca_xi_override: resetManual ? [] : barcaOverrides,
-        rival_xi_override: resetManual ? [] : rivalOverrides,
+        bajas_manuales: resetManual ? [] : activeOverrides.manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
+        altas_manuales: resetManual ? [] : activeOverrides.altas.map(a => ({ equipo_id: a.teamId, jugador_id: a.nombre })),
+        barca_xi_override: resetManual ? [] : activeOverrides.barcaOverrides,
+        rival_xi_override: resetManual ? [] : activeOverrides.rivalOverrides,
         event_id: opts?.eventId !== undefined ? opts.eventId : activeEventId,
         competition_slug: opts?.compSlug ?? activeCompSlug,
         forzar_actualizacion: opts?.forceRefresh ?? false,
       }))
       if (current !== generation.current) return
       setData(result)
+      setHasUnappliedChanges(false)
       setSelected(old => [result.barca, result.rival].some(t => [...t.titulares, ...t.suplentes].some(p => playerKey(t, p) === old)) ? old : result.barca.titulares[0] ? playerKey(result.barca, result.barca.titulares[0]) : '')
       setToast(resetManual ? 'Alineación sincronizada desde internet.' : 'Simulación recibida. Datos actualizados.')
     } catch (e) { if (current === generation.current) setError(e instanceof Error ? e.message : 'No se pudo completar la simulación.') }
@@ -541,7 +573,7 @@ export default function App() {
           <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
           <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setActiveEventId(null); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
           <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => setIterations(e.target.value)}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
-          <div className="control-actions"><button className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
+          <div className="control-actions"><button type="button" className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button type="button" className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
         </div>
         <div className="scoreboard card" aria-busy={loading}>
           <div className="match-context">{data ? `${data.competition_name.toUpperCase()} · ${data.match_status === 'played' ? 'ANÁLISIS PRE-PARTIDO (OUT-OF-SAMPLE)' : 'ANÁLISIS PREPARTIDO'}` : 'ANÁLISIS PREPARTIDO'}<span>/</span>{data ? 'Resultados del servidor' : 'Esperando simulación'}</div>
@@ -615,7 +647,7 @@ export default function App() {
               </div>
             )
           })()}
-          {hasPendingChanges && <button type="button" className="apply-button pending-apply" onClick={simulate} disabled={loading}>Aplicar cambios y Re-simular<Icon name="arrow" size={13} /></button>}
+          {hasUnappliedChanges && <button type="button" className="apply-button pending-apply" onClick={simulate} disabled={loading}>Aplicar cambios y Re-simular<Icon name="arrow" size={13} /></button>}
           </> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
             <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
           </div>

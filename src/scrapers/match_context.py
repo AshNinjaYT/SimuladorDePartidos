@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -327,7 +328,25 @@ def apply_team_lineup_overrides(
         if not tokens:
             return False
         norm = _strip_accents(name).lower()
-        return any(tok in norm or match_player_name_strict(name, tok) for tok in tokens)
+        name_toks = {t for t in re.split(r"[\s\-]+", norm) if len(t) >= 2}
+        for tok in tokens:
+            t_norm = _strip_accents(tok).lower().strip()
+            if not t_norm:
+                continue
+            if t_norm in norm or match_player_name_strict(name, tok):
+                return True
+            t_parts = {p for p in re.split(r"[\s\-]+", t_norm) if len(p) >= 2}
+            if t_parts and t_parts.issubset(name_toks):
+                return True
+        return False
+
+    def _matches_player_ref(p: PlayerStats, ref: str) -> bool:
+        r_clean = ref.strip()
+        if not r_clean:
+            return False
+        if r_clean.lstrip("#").isdigit() and getattr(p, "jersey", "") == r_clean.lstrip("#"):
+            return True
+        return match_player_name_strict(p.name, r_clean) or _matches_tokens(p.name, [r_clean])
 
     # 1. Altas manuales: remove from bajas_detectadas and ensure recovered players are in subs/available
     remaining_bajas: list[dict[str, str]] = []
@@ -369,20 +388,21 @@ def apply_team_lineup_overrides(
             elif op.get("out"):
                 out_name = str(op["out"])
                 out_idx = next(
-                    (i for i, (p, _) in enumerate(starters) if match_player_name_strict(p.name, out_name) or _matches_tokens(p.name, [_strip_accents(out_name).lower()])),
+                    (i for i, (p, _) in enumerate(starters) if _matches_player_ref(p, out_name)),
                     None,
                 )
 
             in_name = str(op.get("in") or op.get("player_name") or "").strip()
             if out_idx is None or not in_name:
+                logger.warning("Skipping xi_override %s: out_idx=%s, in_name=%r", op, out_idx, in_name)
                 continue
 
-            out_p, _ = starters[out_idx]
+            out_p, out_m = starters[out_idx]
             out_slot = dict(tactical_slots.get(out_p.name) or {})
 
             # Check if in_name is already a starter (swap positions!)
             in_starter_idx = next(
-                (i for i, (p, _) in enumerate(starters) if match_player_name_strict(p.name, in_name) or _matches_tokens(p.name, [_strip_accents(in_name).lower()])),
+                (i for i, (p, _) in enumerate(starters) if _matches_player_ref(p, in_name)),
                 None,
             )
             if in_starter_idx is not None:
@@ -391,23 +411,22 @@ def apply_team_lineup_overrides(
                 in_p, in_m = starters[in_starter_idx]
                 in_slot = dict(tactical_slots.get(in_p.name) or {})
                 starters[out_idx] = (in_p, 90.0 if out_slot.get("line_index") == 0 else in_m)
-                starters[in_starter_idx] = (out_p, 90.0 if in_slot.get("line_index") == 0 else starters[out_idx][1])
+                starters[in_starter_idx] = (out_p, 90.0 if in_slot.get("line_index") == 0 else out_m)
                 tactical_slots[in_p.name] = out_slot
                 tactical_slots[out_p.name] = in_slot
                 continue
 
             # Otherwise find in subs or squad
             in_sub_idx = next(
-                (i for i, (p, _) in enumerate(subs) if match_player_name_strict(p.name, in_name) or _matches_tokens(p.name, [_strip_accents(in_name).lower()])),
+                (i for i, (p, _) in enumerate(subs) if _matches_player_ref(p, in_name)),
                 None,
             )
             if in_sub_idx is not None:
                 in_p, _ = subs.pop(in_sub_idx)
             else:
-                in_p = next((p for p in squad if match_player_name_strict(p.name, in_name)), None)
-                if in_p is None:
-                    in_p = next((p for p in squad if _matches_tokens(p.name, [_strip_accents(in_name).lower()])), None)
+                in_p = next((p for p in squad if _matches_player_ref(p, in_name)), None)
             if in_p is None:
+                logger.warning("Skipping xi_override %s: incoming player %r not found in subs/squad", op, in_name)
                 continue
 
             starter_mins = 90.0 if out_slot.get("line_index") == 0 else min(88.0, max(75.0, in_p.minutes / max(1, in_p.appearances)))

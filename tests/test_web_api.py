@@ -581,3 +581,44 @@ def test_preserve_overrides_across_simulates_and_refresh() -> None:
         json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000, "forzar_actualizacion": True},
     ).json()
     assert any(p["nombre"] == out_p["nombre"] for p in res3["barca"]["titulares"])
+
+
+def test_frontend_payload_overrides_accents_short_names_and_multi_swaps() -> None:
+    base = client.post(
+        "/api/simulate",
+        json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000},
+    ).json()
+    b_st = base["barca"]["titulares"]
+    b_sub = base["barca"]["suplentes"]
+    r_st = base["rival"]["titulares"]
+    r_sub = base["rival"]["suplentes"]
+
+    # Exact frontend api.ts payload format with accents, short_names, and multiple sequential swaps
+    payload = {
+        "rival_id": "Celta Vigo",
+        "barca_local": True,
+        "simulaciones": 5_000,
+        "bajas_manuales": [],
+        "altas_manuales": [],
+        "barca_xi_override": [
+            {"out": b_st[-1]["nombre"], "in": b_sub[0]["nombre"]},  # sub in by full accented name
+            {"out": b_st[8]["short_name"], "in": b_st[5]["short_name"]},  # starter-to-starter swap by short_name
+        ],
+        "rival_xi_override": [
+            {"out": r_st[-1]["short_name"], "in": r_sub[0]["nombre"]},
+        ],
+        "event_id": base["event_id"],
+        "competition_slug": base["competition_slug"],
+        "forzar_actualizacion": False,
+    }
+    res = client.post("/api/simulate", json=payload).json()
+    _assert_team_lineup_invariants(res["barca"])
+    _assert_team_lineup_invariants(res["rival"])
+
+    assert any(p["nombre"] == b_sub[0]["nombre"] for p in res["barca"]["titulares"])
+    assert any(p["nombre"] == r_sub[0]["nombre"] for p in res["rival"]["titulares"])
+    # Swapped starters exchanged their line_index & slot_ratio
+    p8_after = next(p for p in res["barca"]["titulares"] if p["nombre"] == b_st[8]["nombre"])
+    p5_after = next(p for p in res["barca"]["titulares"] if p["nombre"] == b_st[5]["nombre"])
+    assert p8_after["line_index"] == b_st[5]["line_index"]
+    assert p5_after["line_index"] == b_st[8]["line_index"]
