@@ -244,3 +244,11 @@ select { width: 100%; height: 38px; padding: 0 25px 0 10px; background: #202020;
 .refresh-lineup-btn:hover:not(:disabled) { border-color: #444; background: #232323; color: #FFFFFF; }
 .refresh-lineup-btn:disabled { opacity: 0.55; cursor: default; }
 .edited-xi-badge { font-size: 9px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.35); margin-left: 6px; }
+.avail-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px; font-size: 9px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.15s ease, border-color 0.15s ease; }
+.avail-toggle i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.avail-toggle.available { background: rgba(34, 197, 94, 0.14); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.38); }
+.avail-toggle.available i { background: #22C55E; }
+.avail-toggle.available:hover { background: rgba(34, 197, 94, 0.24); }
+.avail-toggle.injured { background: rgba(239, 68, 68, 0.15); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.38); }
+.avail-toggle.injured i { background: #EF4444; }
+.avail-toggle.injured:hover { background: rgba(239, 68, 68, 0.25); }

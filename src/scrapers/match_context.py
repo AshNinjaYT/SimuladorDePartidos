@@ -1750,6 +1750,16 @@ class MatchContextClient:
                 xi_override=rival_xi_override,
             )
 
+        # Coherence: a player starting in the XI cannot simultaneously be listed as 'lesionado'/'sancionado'
+        for lu_obj in (barca_lu, rival_lu):
+            starter_names = [p.name for p, _ in lu_obj.starters]
+            lu_obj.bajas_detectadas = [
+                b
+                for b in lu_obj.bajas_detectadas
+                if b.get("estado", "lesionado") not in ("lesionado", "sancionado")
+                or not any(match_player_name_strict(sn, str(b.get("nombre") or b.get("name") or "")) for sn in starter_names)
+            ]
+
         return MatchContext(
             event_id=ev_id,
             fecha=ev_date,

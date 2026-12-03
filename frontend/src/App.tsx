@@ -172,8 +172,8 @@ function positions(team: Team, isAway: boolean, both: boolean) {
     return { player, x, y }
   })
 }
-const BAJA_PRIORITY: Record<string, number> = { sancionado: 0, lesionado: 1, duda: 2 }
-type AltaManual = { teamId: string; teamName: string; id: string; nombre: string }
+const BAJA_PRIORITY: Record<string, number> = { sancionado: 0, lesionado: 1, duda: 2, disponible: 3 }
+type AltaManual = { teamId: string; teamName: string; id: string; nombre: string; motivo?: string; estado?: string }
 type XiOverride = { out: string; in: string }
 
 export default function App() {
@@ -273,25 +273,59 @@ export default function App() {
   const home = data ? data.barca_local ? data.barca : data.rival : undefined
   const away = data ? data.barca_local ? data.rival : data.barca : undefined
   const autoBajas = data ? [data.barca, data.rival].flatMap(team => team.bajas.filter(b => !altas.some(a => a.teamId === team.id && a.nombre === b.nombre)).map(b => ({ ...b, team }))) : []
-  const unavailable = (member: Member) => autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id)
+  const unavailable = (member: Member) => autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id) || manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player))
   const addManual = (member: Member) => {
     if (loading) return
-    if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !unavailable(member)) {
-      const next = [...manual, member]
+    if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id)) {
+      const next = [...overridesRef.current.manual, member]
       overridesRef.current.manual = next
       setManual(next)
       setHasUnappliedChanges(true)
     }
     setSearch('')
   }
-  const addAlta = (team: Team, b: { id: string; nombre: string }) => {
+  const removeManual = (member: Member) => {
     if (loading) return
-    if (!altas.some(a => a.teamId === team.id && a.nombre === b.nombre)) {
-      const next = [...altas, { teamId: team.id, teamName: team.nombre, id: b.id, nombre: b.nombre }]
+    const next = overridesRef.current.manual.filter(b => playerKey(b.team, b.player) !== playerKey(member.team, member.player))
+    overridesRef.current.manual = next
+    setManual(next)
+    setHasUnappliedChanges(true)
+  }
+  const toggleBajaRow = (team: Team, b: { id: string; nombre: string; motivo?: string; estado?: string }) => {
+    if (loading) return
+    const isRecovered = overridesRef.current.altas.some(a => a.teamId === team.id && a.nombre === b.nombre)
+    if (isRecovered) {
+      const next = overridesRef.current.altas.filter(a => !(a.teamId === team.id && a.nombre === b.nombre))
+      overridesRef.current.altas = next
+      setAltas(next)
+    } else {
+      const next = [...overridesRef.current.altas, { teamId: team.id, teamName: team.nombre, id: b.id, nombre: b.nombre, motivo: b.motivo, estado: b.estado }]
+      overridesRef.current.altas = next
+      setAltas(next)
+    }
+    setHasUnappliedChanges(true)
+  }
+  const toggleDetailAvailability = (member: Member) => {
+    if (loading) return
+    const isMan = overridesRef.current.manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player))
+    if (isMan) {
+      removeManual(member)
+      return
+    }
+    const autoItem = member.team.bajas.find(b => b.nombre === member.player.nombre || b.id === member.player.id)
+    if (autoItem) {
+      toggleBajaRow(member.team, autoItem)
+      return
+    }
+    const isRec = overridesRef.current.altas.some(a => a.teamId === member.team.id && a.nombre === member.player.nombre)
+    if (isRec) {
+      const next = overridesRef.current.altas.filter(a => !(a.teamId === member.team.id && a.nombre === member.player.nombre))
       overridesRef.current.altas = next
       setAltas(next)
       setHasUnappliedChanges(true)
+      return
     }
+    addManual(member)
   }
   const applyLocalSwap = (team: Team, outPlayer: Player, inPlayer: Player) => {
     if (!data || outPlayer.nombre === inPlayer.nombre) return
@@ -601,8 +635,13 @@ export default function App() {
           </div><div className="pitch-footer"><span><i /> Probabilidad de gol</span><span>TaP: tiros a puerta</span><span>Selecciona cualquier jugador</span></div>
         </div>
         <div className="detail-column">
-          <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><div className="player-actions">{detail.starter && <button type="button" className="swap-button" onClick={() => setSwapOpen(o => !o)}>Cambiar jugador</button>}<button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}
-          {swapOpen && detail.starter && (() => {
+          <div className="player-card card">{detail ? (() => {
+            const isInjured = unavailable(detail)
+            const autoMatch = detail.team.bajas.find(b => b.nombre === detail.player.nombre || b.id === detail.player.id)
+            const injLabel = autoMatch?.estado === 'sancionado' ? 'Sancionado' : 'Lesionado'
+            return <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><div className="player-actions">{detail.starter && <button type="button" className="swap-button" onClick={() => setSwapOpen(o => !o)}>Cambiar jugador</button>}<button type="button" className={`avail-toggle ${isInjured ? 'injured' : 'available'}`} onClick={() => toggleDetailAvailability(detail)} title={isInjured ? 'Clic para dar el alta (Disponible)' : 'Clic para marcar como baja'}><i />{isInjured ? injLabel : 'Disponible'}</button></div></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}</>
+          })() : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
+          {detail && swapOpen && detail.starter && (() => {
             const team = detail.team
             const starterNames = new Set(team.titulares.map(p => p.nombre))
             const manualExcluded = new Set(manual.filter(m => m.team.id === team.id).map(m => m.player.nombre))
@@ -648,34 +687,45 @@ export default function App() {
             )
           })()}
           {hasUnappliedChanges && <button type="button" className="apply-button pending-apply" onClick={simulate} disabled={loading}>Aplicar cambios y Re-simular<Icon name="arrow" size={13} /></button>}
-          </> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
             <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
           </div>
           <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas por club</h3>{data ? <div className="bajas-clubs">{[data.barca, data.rival].map(t => {
-            const visibleBajas = t.bajas.filter(b => !altas.some(a => a.teamId === t.id && a.nombre === b.nombre))
-            const sorted = [...visibleBajas].sort((a, b) => (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9) - (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9))
+            const teamAltas = altas.filter(a => a.teamId === t.id)
+            const merged = [
+              ...t.bajas.map(b => ({ ...b, isRecovered: teamAltas.some(a => a.nombre === b.nombre) })),
+              ...teamAltas.filter(a => !t.bajas.some(b => b.nombre === a.nombre)).map(a => ({ id: a.id, nombre: a.nombre, motivo: a.motivo || 'Recuperado manualmente', estado: a.estado || 'lesionado', isRecovered: true })),
+            ]
+            const sorted = [...merged].sort((a, b) => {
+              const pa = a.isRecovered ? BAJA_PRIORITY.disponible : (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9)
+              const pb = b.isRecovered ? BAJA_PRIORITY.disponible : (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9)
+              return pa - pb
+            })
             return (
               <div key={t.id} className="bajas-club-block">
                 <div className="bajas-club-header">
                   <Logo team={t} />
                   <span>{t.nombre}</span>
-                  <small>{sorted.length}</small>
+                  <small>{sorted.filter(x => !x.isRecovered).length}</small>
                 </div>
                 {sorted.length ? (
                   <div className="bajas-list">
                     {sorted.map(b => {
                       const st = (b.estado || 'lesionado').toLowerCase()
-                      const stLbl = st === 'sancionado' ? 'Sancionado' : st === 'duda' ? 'Duda' : 'Lesionado'
+                      const stLbl = b.isRecovered ? 'Disponible' : st === 'sancionado' ? 'Sancionado' : st === 'duda' ? 'Duda' : 'Lesionado'
                       return (
                         <div key={`${t.id}:${b.id}`} className="baja-row" title={b.motivo || 'Motivo no informado'}>
                           <div className="baja-player">
                             <strong>{b.nombre}</strong>
                             <span className="baja-reason">{b.motivo || 'Motivo no informado'}</span>
                           </div>
-                          <div className="baja-row-actions">
-                            <em className={`baja-badge ${st}`}>{stLbl}</em>
-                            <button type="button" className="alta-btn" onClick={() => addAlta(t, b)}>Ya disponible</button>
-                          </div>
+                          <button
+                            type="button"
+                            className={`avail-toggle ${b.isRecovered ? 'available' : 'injured'}`}
+                            onClick={() => toggleBajaRow(t, b)}
+                            title={b.isRecovered ? 'Clic para volver a marcar como baja' : 'Clic para dar el alta (Disponible)'}
+                          >
+                            <i />{stLbl}
+                          </button>
                         </div>
                       )
                     })}
@@ -686,8 +736,7 @@ export default function App() {
               </div>
             )
           })}</div> : <p className="muted">Pendiente de información del servidor.</p>}
-          {altas.length > 0 && <><h3>Altas manuales (recuperados)</h3><div className="excluded-chips">{altas.map(a => <span key={`${a.teamId}:${a.nombre}`} className="alta-chip">{a.nombre} <small>{a.teamName}</small><button type="button" aria-label={`Deshacer alta de ${a.nombre}`} onClick={() => setAltas(altas.filter(x => !(x.teamId === a.teamId && x.nombre === a.nombre)))}>Deshacer</button></span>)}</div></>}
-          <h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
+          <h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button type="button" aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => removeManual(m)}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
           <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => { setBench(value); setBenchPromoteId(null) }}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => {
             const pKey = playerKey(benchTeam, player)
             const isPicking = benchPromoteId === pKey
