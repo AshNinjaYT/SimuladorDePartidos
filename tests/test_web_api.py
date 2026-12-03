@@ -448,10 +448,18 @@ def test_lineup_invariants_and_corrupted_formation_repair() -> None:
 
 
 def test_simulate_real_json_has_short_name_line_index_slot_ratio() -> None:
-    r = client.post(
-        "/api/simulate",
-        json={"rival_id": "Atletico Madrid", "barca_local": True, "simulaciones": 5_000},
+    sched = client.get("/api/schedule").json()
+    atleti = next(
+        (m for m in sched["played"] + sched["upcoming"] if "Atletico" in m["rival_name"] or "Atlético" in m["rival_name"]),
+        None,
     )
+    payload: dict[str, Any] = {"rival_id": "Atletico Madrid", "barca_local": True, "simulaciones": 5_000}
+    if atleti:
+        payload["event_id"] = atleti["event_id"]
+        payload["competition_slug"] = atleti["competition_slug"]
+        payload["barca_local"] = atleti["barca_es_local"]
+
+    r = client.post("/api/simulate", json=payload)
     assert r.status_code == 200
     data = r.json()
     for team_key in ("barca", "rival"):
