@@ -10,7 +10,8 @@ export type Team = {
   id: string; nombre: string; logo_url: string; formacion: string; alineacion_estado: LineupStatus
   titulares: Player[]; suplentes: Player[]; plantilla: Player[]; bajas: { id: string; nombre: string; estado?: string; motivo: string; fuente?: string }[]
 }
-export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string }
+export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string; gpu_available?: boolean; compute_backend?: string }
+export type TeamXIImpact = { attack_pct: number; defense_pct: number; shots_pct: number; cards_pct: number }
 export type ScheduleMatch = {
   event_id: string
   competition_slug: string
@@ -90,6 +91,7 @@ export type Simulation = {
   xg: { local: number | null; visitante: number | null }
   probabilidades: { local: number | null; empate: number | null; visitante: number | null }
   simulaciones: number | null; tiempo_ejecucion: number | null; fuentes: string[]
+  compute_backend: string; xi_impact: { barca: TeamXIImpact; rival: TeamXIImpact } | null
   estadisticas: Record<string, Metric[]>; backtest: Metric[]
 }
 type Obj = Record<string, unknown>
@@ -140,10 +142,19 @@ export function parseMeta(value: unknown): Meta {
   const m = object(value)
   const equipos = array(m.equipos).map(v => { const t = object(v); return { id: id(t.id), nombre: text(t.nombre), logo_url: text(t.logo_url) } }).filter(t => t.id && t.nombre)
   if (!equipos.length || !id(m.barca_id)) throw new Error('La respuesta de /api/meta no contiene equipos y barca_id válidos.')
-  return { equipos, barca_id: id(m.barca_id) }
+  return { equipos, barca_id: id(m.barca_id), gpu_available: Boolean(m.gpu_available), compute_backend: text(m.compute_backend) || 'CPU (NumPy)' }
+}
+function parseImpact(v: unknown): TeamXIImpact {
+  const o = object(v)
+  return {
+    attack_pct: number(o.attack_pct) ?? 0,
+    defense_pct: number(o.defense_pct) ?? 0,
+    shots_pct: number(o.shots_pct) ?? 0,
+    cards_pct: number(o.cards_pct) ?? 0,
+  }
 }
 export function parseSimulation(value: unknown): Simulation {
-  const s = object(value), xg = object(s.xg), probabilities = object(s.probabilidades)
+  const s = object(value), xg = object(s.xg), probabilities = object(s.probabilidades), xiRaw = object(s.xi_impact)
   if (typeof s.barca_local !== 'boolean') throw new Error('La API no ha indicado la condición local o visitante del Barça.')
   const barca = parseTeam(s.barca), rival = parseTeam(s.rival)
   // The optional top-level URLs are the same ones used by the scoreboard.
@@ -166,6 +177,8 @@ export function parseSimulation(value: unknown): Simulation {
     xg: { local: number(xg.local), visitante: number(xg.visitante) },
     probabilidades: { local: probability(probabilities.local), empate: probability(probabilities.empate), visitante: probability(probabilities.visitante) },
     simulaciones: number(s.simulaciones), tiempo_ejecucion: number(s.tiempo_ejecucion),
+    compute_backend: text(s.compute_backend) || 'CPU (NumPy)',
+    xi_impact: s.xi_impact ? { barca: parseImpact(xiRaw.barca), rival: parseImpact(xiRaw.rival) } : null,
     fuentes: array(s.fuentes).filter((v): v is string => typeof v === 'string'),
     estadisticas: Object.fromEntries(Object.entries(object(s.estadisticas)).map(([key, val]) => [key, array(val).map(parseMetric)])),
     backtest: array(s.backtest).map(parseMetric),

@@ -1,7 +1,8 @@
-"""Vectorized Monte Carlo match simulation engine (NumPy/SciPy)."""
+"""Vectorized Monte Carlo match simulation engine (NumPy/SciPy with optional PyTorch CUDA GPU)."""
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 
@@ -10,6 +11,27 @@ import numpy as np
 import config
 from src.models.dispersion import LeagueDispersions
 from src.models.team_strength import MatchExpectations, dixon_coles_tau
+
+logger = logging.getLogger(__name__)
+
+
+def detect_compute_backend() -> tuple[str, bool]:
+    """Return (display_label, gpu_available) without requiring torch/cupy."""
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            return "GPU (CUDA)", True
+    except Exception:
+        pass
+    try:
+        import cupy as cp  # type: ignore[import-not-found]
+
+        if cp.cuda.runtime.getDeviceCount() > 0:
+            return "GPU (CuPy)", True
+    except Exception:
+        pass
+    return "CPU (NumPy)", False
 
 
 @dataclass
@@ -37,6 +59,88 @@ class MatchSimulationResult:
     fouls_away: np.ndarray
     cards_home: np.ndarray
     cards_away: np.ndarray
+    compute_backend: str = "CPU (NumPy)"
+
+
+def _simulate_torch_cuda(
+    expectations: MatchExpectations,
+    dispersions: LeagueDispersions,
+    n_simulations: int,
+    seed: int | None,
+) -> tuple[np.ndarray, ...] | None:
+    """Execute vectorized Monte Carlo sampling on NVIDIA CUDA via PyTorch, returning numpy arrays."""
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if not torch.cuda.is_available():
+            return None
+        dev = torch.device("cuda")
+        gen = torch.Generator(device=dev)
+        if seed is not None:
+            gen.manual_seed(int(seed))
+
+        def _pois(lam: float) -> "torch.Tensor":
+            rate = torch.full((n_simulations,), max(1e-6, float(lam)), device=dev, dtype=torch.float32)
+            return torch.poisson(rate, generator=gen).to(torch.int64)
+
+        def _nb(r_val: float, mu: "torch.Tensor | float") -> "torch.Tensor":
+            mu_t = mu if isinstance(mu, torch.Tensor) else torch.full((n_simulations,), max(1e-6, float(mu)), device=dev, dtype=torch.float32)
+            mu_t = torch.clamp(mu_t, min=1e-6)
+            r_t = torch.full_like(mu_t, max(1e-3, float(r_val)))
+            rate_t = r_t / mu_t
+            gamma_sample = torch.distributions.Gamma(r_t, rate_t).sample()
+            return torch.poisson(torch.clamp(gamma_sample, min=1e-6), generator=gen).to(torch.int64)
+
+        ht_h = _pois(expectations.lambda_ht_home)
+        ht_a = _pois(expectations.lambda_ht_away)
+        h2_h = _pois(expectations.lambda_2h_home)
+        h2_a = _pois(expectations.lambda_2h_away)
+        ft_h = ht_h + h2_h
+        ft_a = ht_a + h2_a
+
+        if abs(expectations.dixon_coles_rho) > 1e-9:
+            tau = torch.ones((n_simulations,), device=dev, dtype=torch.float32)
+            lh = max(1e-6, float(expectations.lambda_home))
+            la = max(1e-6, float(expectations.lambda_away))
+            rho = float(expectations.dixon_coles_rho)
+            m00 = (ft_h == 0) & (ft_a == 0)
+            m01 = (ft_h == 0) & (ft_a == 1)
+            m10 = (ft_h == 1) & (ft_a == 0)
+            m11 = (ft_h == 1) & (ft_a == 1)
+            tau[m00] = max(1e-4, 1.0 - lh * la * rho)
+            tau[m01] = max(1e-4, 1.0 + lh * rho)
+            tau[m10] = max(1e-4, 1.0 + la * rho)
+            tau[m11] = max(1e-4, 1.0 - rho)
+            probs = tau / tau.sum()
+            idx = torch.multinomial(probs, n_simulations, replacement=True, generator=gen)
+            ht_h, ht_a, h2_h, h2_a = ht_h[idx], ht_a[idx], h2_h[idx], h2_a[idx]
+            ft_h, ft_a = ht_h + h2_h, ht_a + h2_a
+
+        home_tempo = torch.clamp(0.90 + 0.10 * (ft_h.float() / max(0.5, expectations.lambda_home)), 0.75, 1.35)
+        away_tempo = torch.clamp(0.90 + 0.10 * (ft_a.float() / max(0.5, expectations.lambda_away)), 0.75, 1.35)
+
+        corners_home = _nb(dispersions.corners.r, expectations.corners_home * home_tempo)
+        corners_away = _nb(dispersions.corners.r, expectations.corners_away * away_tempo)
+        sot_home = torch.maximum(_nb(dispersions.shots_on_target.r, expectations.sot_home * home_tempo), ft_h)
+        sot_away = torch.maximum(_nb(dispersions.shots_on_target.r, expectations.sot_away * away_tempo), ft_a)
+        shots_home = torch.maximum(_nb(dispersions.shots.r, expectations.shots_home * home_tempo), sot_home)
+        shots_away = torch.maximum(_nb(dispersions.shots.r, expectations.shots_away * away_tempo), sot_away)
+        fouls_home = _nb(dispersions.fouls.r, expectations.fouls_home)
+        fouls_away = _nb(dispersions.fouls.r, expectations.fouls_away)
+        cards_home = _nb(dispersions.cards.r, expectations.cards_home)
+        cards_away = _nb(dispersions.cards.r, expectations.cards_away)
+
+        return tuple(
+            arr.cpu().numpy()
+            for arr in (
+                ht_h, ht_a, h2_h, h2_a, ft_h, ft_a,
+                corners_home, corners_away, shots_home, shots_away,
+                sot_home, sot_away, fouls_home, fouls_away, cards_home, cards_away,
+            )
+        )
+    except Exception as exc:
+        logger.warning("GPU Monte Carlo fallback to CPU: %s", exc)
+        return None
 
 
 def simulate_match_vectorized(
@@ -45,9 +149,43 @@ def simulate_match_vectorized(
     barca_is_home: bool,
     n_simulations: int = config.DEFAULT_N_SIMULACIONES,
     seed: int | None = config.DEFAULT_SEED,
+    use_gpu: bool = True,
 ) -> MatchSimulationResult:
     """Run a fully vectorized Monte Carlo simulation of a football match."""
     t0 = time.perf_counter()
+    if use_gpu:
+        gpu_out = _simulate_torch_cuda(expectations, dispersions, n_simulations, seed)
+        if gpu_out is not None:
+            (
+                ht_h, ht_a, h2_h, h2_a, ft_h, ft_a,
+                corners_home, corners_away, shots_home, shots_away,
+                sot_home, sot_away, fouls_home, fouls_away, cards_home, cards_away,
+            ) = gpu_out
+            return MatchSimulationResult(
+                n_simulations=n_simulations,
+                elapsed_seconds=time.perf_counter() - t0,
+                home_team=expectations.home_team,
+                away_team=expectations.away_team,
+                barca_is_home=barca_is_home,
+                goals_ht_home=ht_h,
+                goals_ht_away=ht_a,
+                goals_2h_home=h2_h,
+                goals_2h_away=h2_a,
+                goals_ft_home=ft_h,
+                goals_ft_away=ft_a,
+                corners_home=corners_home,
+                corners_away=corners_away,
+                shots_home=shots_home,
+                shots_away=shots_away,
+                sot_home=sot_home,
+                sot_away=sot_away,
+                fouls_home=fouls_home,
+                fouls_away=fouls_away,
+                cards_home=cards_home,
+                cards_away=cards_away,
+                compute_backend="GPU (CUDA)",
+            )
+
     rng = np.random.default_rng(seed)
 
     # 1. Simulate 1st half and 2nd half goals independently

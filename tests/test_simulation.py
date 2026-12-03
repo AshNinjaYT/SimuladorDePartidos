@@ -230,3 +230,68 @@ def test_reproducibility_and_ev_calculator() -> None:
     assert len(ev_list) == 1
     expected_ev = (p_btts * 2.10 - 1.0) * 100.0
     assert math.isclose(ev_list[0].ev_pct, expected_ev, rel_tol=1e-6)
+
+
+def test_xi_strength_impact_and_positional_priors() -> None:
+    from src.models.team_strength import compute_xi_impact
+    from src.simulation.monte_carlo import detect_compute_backend
+
+    squad = _synthetic_players("Barcelona")
+    debutant = PlayerStats(
+        name="Oscar Gistau",
+        team="Barcelona",
+        position="F",
+        appearances=0,
+        starts=0,
+        sub_ins=0,
+        minutes=0.0,
+        goals=0,
+        assists=0,
+        xg=0.0,
+        xa=0.0,
+        shots=0,
+        shots_on_target=0,
+        fouls_committed=0,
+        yellow_cards=0,
+        red_cards=0,
+        xg_per_90=0.0,
+        xa_per_90=0.0,
+        shots_per_90=0.0,
+        sot_per_90=0.0,
+        fouls_per_90=0.0,
+        yellow_per_90=0.0,
+    )
+    full_squad = squad + [debutant]
+    strong_xi = [(p, 90.0 if p.position == "G" else 85.0) for p in squad[:11]]
+    weak_xi = [(p, 90.0 if p.position == "G" else 85.0) for p in squad[:8]] + [
+        (debutant, 78.0),
+        (squad[-1], 78.0),
+        (squad[-2], 78.0),
+    ]
+
+    strong_imp = compute_xi_impact(strong_xi, full_squad)
+    weak_imp = compute_xi_impact(weak_xi, full_squad)
+    assert strong_imp.attack_factor > weak_imp.attack_factor
+    assert strong_imp.shots_factor > weak_imp.shots_factor
+
+    # 0-minute debutant as starter gets non-zero goal & SOT probabilities via positional prior
+    df = _synthetic_league_df()
+    exp = estimate_match_expectations(df, home_team="Barcelona", away_team="Real Madrid")
+    disp = estimate_league_dispersions(df)
+    sim = simulate_match_vectorized(exp, disp, barca_is_home=True, n_simulations=10_000, seed=42, use_gpu=False)
+    p_sim = simulate_team_players_vectorized(
+        team_name="Barcelona",
+        team_goals_sim=sim.goals_ft_home,
+        starters_with_mins=weak_xi,
+        subs_with_mins=[],
+        team_sot_sim=sim.sot_home,
+        team_shots_sim=sim.shots_home,
+        seed=42,
+        tactical_roles={"Oscar Gistau": "ST"},
+    )
+    gistau_sim = next(p for p in p_sim.players if p.name == "Oscar Gistau")
+    assert float(np.mean(gistau_sim.goals > 0)) > 0.0
+    assert float(np.mean(gistau_sim.shots_on_target > 0)) > 0.0
+
+    label, _ = detect_compute_backend()
+    assert label in ("CPU (NumPy)", "GPU (CUDA)", "GPU (CuPy)")

@@ -622,3 +622,43 @@ def test_frontend_payload_overrides_accents_short_names_and_multi_swaps() -> Non
     p5_after = next(p for p in res["barca"]["titulares"] if p["nombre"] == b_st[5]["nombre"])
     assert p8_after["line_index"] == b_st[5]["line_index"]
     assert p5_after["line_index"] == b_st[8]["line_index"]
+
+
+def test_api_xi_impact_changes_xg_and_win_prob() -> None:
+    # Scenario A: strong XI (Rodri, Pedri, Gordon, Olmo, Lamine Yamal, Raphinha)
+    res_strong = client.post(
+        "/api/simulate",
+        json={
+            "rival_id": "Celta Vigo",
+            "barca_local": True,
+            "simulaciones": 20_000,
+            "barca_xi_override": [{"out": "Brian Fariñas", "in": "Rodri"}],
+        },
+    ).json()
+
+    # Scenario B: rotation/youth XI (replacing Gordon, Olmo, Lamine Yamal with bench/youth players)
+    res_weak = client.post(
+        "/api/simulate",
+        json={
+            "rival_id": "Celta Vigo",
+            "barca_local": True,
+            "simulaciones": 20_000,
+            "barca_xi_override": [
+                {"out": "Anthony Gordon", "in": "Òscar Gistau"},
+                {"out": "Dani Olmo", "in": "Tommy Marqués"},
+                {"out": "Lamine Yamal", "in": "Brian Fariñas"},
+            ],
+        },
+    ).json()
+
+    assert "xi_impact" in res_strong and "xi_impact" in res_weak
+    assert res_strong.get("compute_backend") in ("CPU (NumPy)", "GPU (CUDA)", "GPU (CuPy)")
+    assert res_strong["xg"]["local"] > res_weak["xg"]["local"]
+    assert res_strong["probabilidades"]["local"] > res_weak["probabilidades"]["local"]
+    assert res_weak["xi_impact"]["barca"]["attack_pct"] < 0.0
+
+    # Debutant Òscar Gistau must have non-zero individual probabilities
+    gistau = next((p for p in res_weak["barca"]["titulares"] if "Gistau" in p["nombre"]), None)
+    if gistau is not None:
+        assert gistau["mercados"]["+0.5 Gol"]["probabilidad"] > 0.0
+        assert gistau["mercados"]["+0.5 Tiros Puerta"]["probabilidad"] > 0.0

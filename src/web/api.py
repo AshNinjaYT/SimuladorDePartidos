@@ -314,7 +314,7 @@ class ManualExclusion(BaseModel):
 class SimulateRequest(BaseModel):
     rival_id: str = "Deportivo La Coruna"
     barca_local: bool = False
-    simulaciones: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    simulaciones: int = Field(default=100_000, ge=1_000, le=2_000_000)
     factor_arbitro: float | None = Field(default=None, ge=0.5, le=2.0)
     bajas_manuales: list[ManualExclusion | str] = Field(default_factory=list)
     altas_manuales: list[ManualExclusion | str] = Field(default_factory=list)
@@ -455,9 +455,14 @@ def get_meta() -> dict[str, Any]:
                 logo = ""
         equipos.append({"id": name, "nombre": name, "logo_url": logo})
 
+    from src.simulation.monte_carlo import detect_compute_backend
+
+    compute_backend, gpu_available = detect_compute_backend()
     return {
         "barca_id": "Barcelona",
         "equipos": equipos,
+        "compute_backend": compute_backend,
+        "gpu_available": gpu_available,
     }
 
 
@@ -851,6 +856,14 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         },
         "simulaciones": meta["n_simulations"],
         "tiempo_ejecucion": round(meta["elapsed_seconds"], 3),
+        "compute_backend": mi.get("compute_backend", "CPU (NumPy)"),
+        "xi_impact": mi.get(
+            "xi_impact",
+            {
+                "barca": {"attack_pct": 0.0, "defense_pct": 0.0, "shots_pct": 0.0, "cards_pct": 0.0},
+                "rival": {"attack_pct": 0.0, "defense_pct": 0.0, "shots_pct": 0.0, "cards_pct": 0.0},
+            },
+        ),
         "fuentes": fuentes,
         "estadisticas": estadisticas,
         "backtest": _get_cached_backtest_metrics(cache),

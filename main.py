@@ -184,32 +184,38 @@ def simular_partido(
         referee_factor=referee_factor,
         referee_fouls_factor=referee_fouls_factor,
     )
-    if any([excluir_jugadores, rival_exclusions, altas_barca, altas_rival, barca_xi_override, rival_xi_override]):
-        from dataclasses import replace as _dc_replace
+    from dataclasses import replace as _dc_replace
+    from src.models.team_strength import compute_xi_impact
 
-        def _xi_xg_ratio(starters_list: list[tuple[Any, float]], full_squad: list[Any]) -> float:
-            if not starters_list or len(full_squad) < 11:
-                return 1.0
-            xi_xg = sum(float(getattr(p, "xg_per_90", 0.0)) for p, _ in starters_list)
-            base_top = sorted((float(getattr(p, "xg_per_90", 0.0)) for p in full_squad), reverse=True)[:11]
-            base_xg = max(0.4, sum(base_top))
-            ratio = 1.0 + 0.25 * ((xi_xg / base_xg) - 1.0)
-            return max(0.88, min(1.12, ratio))
-
-        b_ratio = _xi_xg_ratio(match_ctx.barca_lineup.starters, barca_players)
-        r_ratio = _xi_xg_ratio(match_ctx.rival_lineup.starters, rival_players)
-        if barca_es_local:
-            expectations = _dc_replace(
-                expectations,
-                lambda_home=expectations.lambda_home * b_ratio,
-                lambda_away=expectations.lambda_away * r_ratio,
-            )
-        else:
-            expectations = _dc_replace(
-                expectations,
-                lambda_home=expectations.lambda_home * r_ratio,
-                lambda_away=expectations.lambda_away * b_ratio,
-            )
+    barca_xi = compute_xi_impact(
+        match_ctx.barca_lineup.starters,
+        barca_players,
+        match_ctx.barca_lineup.tactical_slots,
+    )
+    rival_xi = compute_xi_impact(
+        match_ctx.rival_lineup.starters,
+        rival_players,
+        match_ctx.rival_lineup.tactical_slots,
+    )
+    home_xi = barca_xi if barca_es_local else rival_xi
+    away_xi = rival_xi if barca_es_local else barca_xi
+    expectations = _dc_replace(
+        expectations,
+        lambda_home=expectations.lambda_home * home_xi.attack_factor * away_xi.defense_factor,
+        lambda_away=expectations.lambda_away * away_xi.attack_factor * home_xi.defense_factor,
+        lambda_ht_home=expectations.lambda_ht_home * home_xi.attack_factor * away_xi.defense_factor,
+        lambda_ht_away=expectations.lambda_ht_away * away_xi.attack_factor * home_xi.defense_factor,
+        lambda_2h_home=expectations.lambda_2h_home * home_xi.attack_factor * away_xi.defense_factor,
+        lambda_2h_away=expectations.lambda_2h_away * away_xi.attack_factor * home_xi.defense_factor,
+        corners_home=expectations.corners_home * home_xi.attack_factor,
+        corners_away=expectations.corners_away * away_xi.attack_factor,
+        shots_home=expectations.shots_home * home_xi.shots_factor * away_xi.defense_factor,
+        shots_away=expectations.shots_away * away_xi.shots_factor * home_xi.defense_factor,
+        sot_home=expectations.sot_home * home_xi.shots_factor * away_xi.defense_factor,
+        sot_away=expectations.sot_away * away_xi.shots_factor * home_xi.defense_factor,
+        cards_home=expectations.cards_home * home_xi.cards_factor,
+        cards_away=expectations.cards_away * away_xi.cards_factor,
+    )
 
     dispersions = estimate_league_dispersions(matches_df)
 
@@ -233,6 +239,7 @@ def simular_partido(
         if barca_es_local
         else expectations.home_shots_conceded_factor
     )
+    barca_roles = {k: str(v.get("tactical_role", "")) for k, v in (match_ctx.barca_lineup.tactical_slots or {}).items()}
     barca_players_sim = simulate_team_players_vectorized(
         team_name="Barcelona",
         team_goals_sim=barca_goals_sim,
@@ -243,6 +250,7 @@ def simular_partido(
         opponent_shots_conceded_factor=rival_conceded_factor,
         referee_factor=referee_factor,
         seed=seed,
+        tactical_roles=barca_roles,
     )
 
     rival_players_sim = None
@@ -257,6 +265,7 @@ def simular_partido(
             if barca_es_local
             else expectations.away_shots_conceded_factor
         )
+        rival_roles = {k: str(v.get("tactical_role", "")) for k, v in (match_ctx.rival_lineup.tactical_slots or {}).items()}
         rival_players_sim = simulate_team_players_vectorized(
             team_name=rival_canon,
             team_goals_sim=rival_goals_sim,
@@ -267,6 +276,7 @@ def simular_partido(
             opponent_shots_conceded_factor=barca_conceded_factor,
             referee_factor=referee_factor,
             seed=(seed + 1) if seed is not None else None,
+            tactical_roles=rival_roles,
         )
 
     resultados = compute_all_markets(
@@ -302,6 +312,8 @@ def simular_partido(
         "rival_logo": match_ctx.rival_lineup.logo_url,
         "barca_formacion": match_ctx.barca_lineup.formation,
         "rival_formacion": match_ctx.rival_lineup.formation,
+        "xi_impact": {"barca": barca_xi.to_dict(), "rival": rival_xi.to_dict()},
+        "compute_backend": match_sim.compute_backend,
     }
     barca_slots = getattr(match_ctx.barca_lineup, "tactical_slots", {}) or {}
     rival_slots = getattr(match_ctx.rival_lineup, "tactical_slots", {}) or {}

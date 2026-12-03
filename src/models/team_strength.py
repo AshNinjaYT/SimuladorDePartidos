@@ -329,3 +329,107 @@ def estimate_match_expectations(
         home_matches_used=int(h["n"]),
         away_matches_used=int(a["n"]),
     )
+
+
+@dataclass(frozen=True)
+class XIImpactFactors:
+    """Relative strength multipliers of the active XI vs the club's standard season XI."""
+
+    attack_factor: float = 1.0
+    defense_factor: float = 1.0
+    shots_factor: float = 1.0
+    cards_factor: float = 1.0
+    attack_pct: float = 0.0
+    defense_pct: float = 0.0
+    shots_pct: float = 0.0
+    cards_pct: float = 0.0
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "attack_pct": self.attack_pct,
+            "defense_pct": self.defense_pct,
+            "shots_pct": self.shots_pct,
+            "cards_pct": self.cards_pct,
+        }
+
+
+def compute_xi_impact(
+    starters_with_mins: list[tuple[Any, float]],
+    full_squad: list[Any],
+    tactical_slots: dict[str, dict[str, Any]] | None = None,
+) -> XIImpactFactors:
+    """Compare active 11 starters against the club's standard season XI."""
+    if not starters_with_mins or len(full_squad) < 11:
+        return XIImpactFactors()
+
+    from src.simulation.player_sim import effective_player_rates
+
+    slots = tactical_slots or {}
+    max_mins = max((float(getattr(p, "minutes", 0.0)) for p in full_squad), default=900.0)
+    max_mins = max(450.0, max_mins)
+
+    def _score_xi(players_list: list[Any]) -> tuple[float, float, float, float]:
+        off_total = 0.0
+        sh_total = 0.0
+        def_total = 0.0
+        card_total = 0.0
+        for p in players_list:
+            mins = max(0.0, float(getattr(p, "minutes", 0.0)))
+            rel = min(1.0, max(0.28, (mins / (max_mins * 0.45)) ** 0.5))
+            role = str((slots.get(p.name) or {}).get("tactical_role", ""))
+            xg_90, xa_90, shots_90, sot_90, yc_90 = effective_player_rates(p, role)
+            pos = str(getattr(p, "position", "M")).upper()
+            if pos != "G":
+                off_total += (xg_90 * 2.2 + xa_90 * 1.1 + sot_90 * 0.45 + shots_90 * 0.12) * (0.45 + 0.55 * rel)
+                sh_total += (shots_90 * 0.6 + sot_90 * 1.2) * (0.45 + 0.55 * rel)
+            if pos == "G":
+                def_w = 1.35
+            elif pos == "D":
+                def_w = 1.15
+            elif role in ("LDM", "RDM", "CDM", "LCM", "RCM"):
+                def_w = 0.95
+            else:
+                def_w = 0.40
+            def_total += def_w * (0.35 + 0.65 * rel)
+            card_total += yc_90
+        return max(0.25, off_total), max(0.5, sh_total), max(1.0, def_total), max(0.3, card_total)
+
+    # Standard season XI: top 1 G, 4 D, 3 M, 3 F by season minutes
+    by_mins = sorted(full_squad, key=lambda x: (-float(getattr(x, "minutes", 0.0)), -int(getattr(x, "starts", 0))))
+    std_xi: list[Any] = []
+    used_std: set[str] = set()
+    for pos_code, need in (("G", 1), ("D", 4), ("M", 3), ("F", 3)):
+        cnt = 0
+        for p in by_mins:
+            if cnt >= need:
+                break
+            if p.name not in used_std and str(getattr(p, "position", "M")).upper() == pos_code:
+                std_xi.append(p)
+                used_std.add(p.name)
+                cnt += 1
+    for p in by_mins:
+        if len(std_xi) >= 11:
+            break
+        if p.name not in used_std:
+            std_xi.append(p)
+            used_std.add(p.name)
+
+    active_players = [p for p, _ in starters_with_mins[:11]]
+    act_off, act_sh, act_def, act_cd = _score_xi(active_players)
+    base_off, base_sh, base_def, base_cd = _score_xi(std_xi[:11])
+
+    atk_f = float(np.clip((act_off / base_off) ** 0.75, 0.65, 1.15))
+    sh_f = float(np.clip((act_sh / base_sh) ** 0.70, 0.70, 1.18))
+    def_f = float(np.clip((base_def / act_def) ** 0.60, 0.85, 1.25))
+    cd_f = float(np.clip((act_cd / base_cd) ** 0.65, 0.82, 1.25))
+
+    return XIImpactFactors(
+        attack_factor=round(atk_f, 4),
+        defense_factor=round(def_f, 4),
+        shots_factor=round(sh_f, 4),
+        cards_factor=round(cd_f, 4),
+        attack_pct=round((atk_f - 1.0) * 100.0, 1),
+        defense_pct=round((1.0 - def_f) * 100.0, 1),
+        shots_pct=round((sh_f - 1.0) * 100.0, 1),
+        cards_pct=round((cd_f - 1.0) * 100.0, 1),
+    )
