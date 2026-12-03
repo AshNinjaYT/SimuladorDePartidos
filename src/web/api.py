@@ -354,7 +354,13 @@ def serve_favicon() -> FileResponse:
     return FileResponse(fav)
 
 
-_ALLOWED_IMAGE_HOSTS = ("espncdn.com", "thesportsdb.com", "futbolfantasy.com", "media.futbolfantasy.com")
+_ALLOWED_IMAGE_HOSTS = (
+    "espncdn.com",
+    "thesportsdb.com",
+    "futbolfantasy.com",
+    "media.futbolfantasy.com",
+    "images.fotmob.com",
+)
 
 
 @app.get("/api/image-proxy", include_in_schema=False)

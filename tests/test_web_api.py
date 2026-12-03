@@ -239,9 +239,9 @@ def test_media_resolver_and_image_proxy(tmp_path: Path) -> None:
 
     cm = CacheManager(cache_dir=tmp_path)
     cm.save_json(
-        "media_cache_v2",
+        "media_cache_v3",
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "player_v2:barcelona:pedri": "https://media.futbolfantasy.com/thumb/150x150/pedri.png",
         },
     )

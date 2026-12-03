@@ -16,9 +16,9 @@ from src.scrapers.football_data import _strip_accents, normalize_team_name
 
 logger = logging.getLogger(__name__)
 
-MEDIA_CACHE_KEY = "media_cache_v2"
+MEDIA_CACHE_KEY = "media_cache_v3"
 MEDIA_TTL_HOURS = 24.0 * 7.0  # 7 days
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 FF_STANDINGS_URL = "https://www.futbolfantasy.com/laliga/clasificacion"
 THESPORTSDB_SEARCH_TEAM = "https://www.thesportsdb.com/api/v1/json/123/searchteams.php?t={query}"
@@ -228,6 +228,52 @@ class MediaResolver:
             self._save_store()
         return squad_photos
 
+    def _fetch_fotmob_player_photo(self, client: httpx.Client, player_name: str, canon_team: str) -> str | None:
+        """Resolve player headshot from FotMob search/suggest + images.fotmob.com CDN (LaLiga & UCL)."""
+        try:
+            r = client.get(
+                "https://www.fotmob.com/api/data/search/suggest",
+                params={"term": player_name},
+                headers=self._headers(),
+                timeout=self.timeout,
+            )
+            if r.status_code != 200:
+                return None
+            groups = r.json()
+            if not isinstance(groups, list):
+                return None
+            team_low = canon_team.lower()
+            team_tokens = {t for t in _norm_person(canon_team).split() if len(t) >= 3}
+            candidates: list[dict[str, Any]] = []
+            for grp in groups:
+                for s in grp.get("suggestions", []) or []:
+                    if s.get("type") == "player" and s.get("id"):
+                        candidates.append(s)
+
+            # Prefer exact team + name match first, then strict name match
+            ordered = sorted(
+                candidates,
+                key=lambda s: (
+                    0
+                    if (
+                        team_low in _norm_person(str(s.get("teamName", "")))
+                        or bool(team_tokens & set(_norm_person(str(s.get("teamName", ""))).split()))
+                        or (team_low == "barcelona" and "barca" in _norm_person(str(s.get("teamName", ""))))
+                    )
+                    else 1
+                ),
+            )
+            for s in ordered[:4]:
+                sname = str(s.get("name", ""))
+                if not match_player_name_strict(player_name, sname):
+                    continue
+                url = f"https://images.fotmob.com/image_resources/playerimages/{s['id']}.png"
+                if self._is_valid_image_url(client, url):
+                    return url
+        except Exception:
+            pass
+        return None
+
     def resolve_player_headshots(
         self,
         players: list[dict[str, Any]],
@@ -269,7 +315,35 @@ class MediaResolver:
             else:
                 still_missing.append(p)
 
-        # Priority 2: Club-scoped TheSportsDB squad lookup (for European/non-LaLiga clubs)
+        # Priority 2: FotMob playerimages CDN (works across LaLiga, Champions League, Copa, Supercopa & youth)
+        if still_missing:
+            def _check_fotmob(p_item: dict[str, Any]) -> tuple[str, str | None]:
+                pname = str(p_item["name"]).strip()
+                with httpx.Client(headers=self._headers(), follow_redirects=True) as client:
+                    f_url = self._fetch_fotmob_player_photo(client, pname, canon_team)
+                return pname, f_url
+
+            next_missing: list[dict[str, Any]] = []
+            found_fm: dict[str, str] = {}
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(_check_fotmob, p) for p in still_missing]
+                for fut in as_completed(futures):
+                    try:
+                        pname, url = fut.result()
+                        if url:
+                            found_fm[pname] = url
+                    except Exception:
+                        continue
+            for p in still_missing:
+                pname = str(p["name"]).strip()
+                if pname in found_fm:
+                    self._store[f"player_v2:{canon_team.lower()}:{pname.lower()}"] = found_fm[pname]
+                    out[pname] = found_fm[pname]
+                else:
+                    next_missing.append(p)
+            still_missing = next_missing
+
+        # Priority 3: Club-scoped TheSportsDB squad lookup (for European/non-LaLiga clubs)
         if still_missing:
             tsdb_photos = self._fetch_tsdb_club_photos(canon_team)
             next_missing: list[dict[str, Any]] = []
