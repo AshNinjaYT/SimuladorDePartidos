@@ -544,3 +544,40 @@ def test_interactive_altas_bajas_and_xi_overrides() -> None:
     assert any(p["nombre"] == out_player["nombre"] for p in updated["barca"]["suplentes"])
     if baja_name:
         assert not any(b["nombre"] == baja_name for b in updated["barca"]["bajas"])
+
+
+def test_preserve_overrides_across_simulates_and_refresh() -> None:
+    base = client.post(
+        "/api/simulate",
+        json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000},
+    ).json()
+    out_p = base["barca"]["titulares"][-1]
+    in_p = base["barca"]["suplentes"][0]
+    baja_name = base["barca"]["bajas"][0]["nombre"] if base["barca"]["bajas"] else None
+    sub_baja = base["barca"]["suplentes"][1]
+
+    override_req: dict[str, Any] = {
+        "rival_id": "Celta Vigo",
+        "barca_local": True,
+        "simulaciones": 5_000,
+        "barca_xi_override": [{"out": out_p["nombre"], "in": in_p["nombre"]}],
+        "bajas_manuales": [{"equipo_id": "Barcelona", "jugador_id": sub_baja["id"]}],
+    }
+    if baja_name:
+        override_req["altas_manuales"] = [{"equipo_id": "Barcelona", "jugador_id": baja_name}]
+
+    # Call 1: Apply overrides
+    res1 = client.post("/api/simulate", json=override_req).json()
+    assert any(p["nombre"] == in_p["nombre"] for p in res1["barca"]["titulares"])
+    assert not any(p["nombre"] == sub_baja["nombre"] for p in res1["barca"]["suplentes"])
+
+    # Call 2: Simulate again with same overrides (e.g., changing simulations or pressing Simular)
+    res2 = client.post("/api/simulate", json={**override_req, "simulaciones": 10_000}).json()
+    assert any(p["nombre"] == in_p["nombre"] for p in res2["barca"]["titulares"])
+
+    # Call 3: Refresh lineup from internet (empty overrides + forzar_actualizacion=True)
+    res3 = client.post(
+        "/api/simulate",
+        json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000, "forzar_actualizacion": True},
+    ).json()
+    assert any(p["nombre"] == out_p["nombre"] for p in res3["barca"]["titulares"])

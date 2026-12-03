@@ -204,6 +204,7 @@ export default function App() {
   const [rivalOverrides, setRivalOverrides] = useState<XiOverride[]>([])
   const [swapOpen, setSwapOpen] = useState(false)
   const [benchPromoteId, setBenchPromoteId] = useState<string | null>(null)
+  const [refreshingLineup, setRefreshingLineup] = useState(false)
   const [search, setSearch] = useState('')
   const [pitchFilter, setPitchFilter] = useState('Ambos XI')
   const [bench, setBench] = useState('barca')
@@ -307,21 +308,30 @@ export default function App() {
   }
   const hasPendingChanges = manual.length > 0 || altas.length > 0 || barcaOverrides.length > 0 || rivalOverrides.length > 0
   const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setAltas([]); setBarcaOverrides([]); setRivalOverrides([]); setSwapOpen(false); setBenchPromoteId(null); setError('') }
-  async function simulateMatch(opts?: { rivalId?: string; isLocal?: boolean; eventId?: string | null; compSlug?: string; metaObj?: Meta; forceRefresh?: boolean }) {
+  async function simulateMatch(opts?: { rivalId?: string; isLocal?: boolean; eventId?: string | null; compSlug?: string; metaObj?: Meta; forceRefresh?: boolean; clearOverrides?: boolean }) {
     const m = opts?.metaObj || meta
     const rId = opts?.rivalId ?? opponent
     if (!m || !rId || loading) return
     const current = ++generation.current
+    const resetManual = Boolean(opts?.clearOverrides)
+    if (resetManual) {
+      setManual([])
+      setAltas([])
+      setBarcaOverrides([])
+      setRivalOverrides([])
+      setSwapOpen(false)
+      setBenchPromoteId(null)
+    }
     setLoading(true); setError('')
     try {
       const result = parseSimulation(await requestApi(base, '/api/simulate', {
         rival_id: rId,
         barca_local: opts?.isLocal ?? (venue === 'local'),
         simulaciones: Number(iterations),
-        bajas_manuales: manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
-        altas_manuales: altas.map(a => ({ equipo_id: a.teamId, jugador_id: a.nombre })),
-        barca_xi_override: barcaOverrides,
-        rival_xi_override: rivalOverrides,
+        bajas_manuales: resetManual ? [] : manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
+        altas_manuales: resetManual ? [] : altas.map(a => ({ equipo_id: a.teamId, jugador_id: a.nombre })),
+        barca_xi_override: resetManual ? [] : barcaOverrides,
+        rival_xi_override: resetManual ? [] : rivalOverrides,
         event_id: opts?.eventId !== undefined ? opts.eventId : activeEventId,
         competition_slug: opts?.compSlug ?? activeCompSlug,
         forzar_actualizacion: opts?.forceRefresh ?? false,
@@ -329,11 +339,16 @@ export default function App() {
       if (current !== generation.current) return
       setData(result)
       setSelected(old => [result.barca, result.rival].some(t => [...t.titulares, ...t.suplentes].some(p => playerKey(t, p) === old)) ? old : result.barca.titulares[0] ? playerKey(result.barca, result.barca.titulares[0]) : '')
-      setToast('Simulación recibida. Datos actualizados.')
+      setToast(resetManual ? 'Alineación sincronizada desde internet.' : 'Simulación recibida. Datos actualizados.')
     } catch (e) { if (current === generation.current) setError(e instanceof Error ? e.message : 'No se pudo completar la simulación.') }
-    finally { setLoading(false) }
+    finally { setLoading(false); setRefreshingLineup(false) }
   }
   const simulate = () => simulateMatch()
+  const refreshLineupFromInternet = () => {
+    if (!meta || !opponent || loading) return
+    setRefreshingLineup(true)
+    simulateMatch({ forceRefresh: true, clearOverrides: true })
+  }
   const selectScheduleMatch = (m: ScheduleMatch) => {
     setSchedDrawerOpen(false)
     changeSettings()
@@ -525,7 +540,7 @@ export default function App() {
         <div className="controls card">
           <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { changeSettings(); setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(e.target.value) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
           <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { changeSettings(); setActiveEventId(null); setVenue(v) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
-          <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => { changeSettings(); setIterations(e.target.value) }}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+          <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => setIterations(e.target.value)}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M']].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
           <div className="control-actions"><button className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
         </div>
         <div className="scoreboard card" aria-busy={loading}>
@@ -538,7 +553,7 @@ export default function App() {
       </section>
 
       <section className="lineup-section">
-        <div className="pitch-card card"><div className="section-heading"><div><span className="mini-bar" /><h2>Las dos alineaciones</h2></div><Icon name="pitch" size={17} /></div><div className="pitch-filters segmented">{['Ambos XI', 'Solo Barça', 'Solo Rival'].map(f => <button key={f} className={pitchFilter === f ? 'active' : ''} onClick={() => setPitchFilter(f)}>{f}</button>)}</div>
+        <div className="pitch-card card"><div className="section-heading"><div><span className="mini-bar" /><h2>Las dos alineaciones</h2>{hasPendingChanges && <span className="edited-xi-badge">XI editado</span>}</div><Icon name="pitch" size={17} /></div><div className="pitch-toolbar"><div className="pitch-filters segmented">{['Ambos XI', 'Solo Barça', 'Solo Rival'].map(f => <button key={f} className={pitchFilter === f ? 'active' : ''} onClick={() => setPitchFilter(f)}>{f}</button>)}</div><button type="button" className="refresh-lineup-btn" disabled={!meta || !opponent || loading} onClick={refreshLineupFromInternet}><Icon name="refresh" size={12} />{refreshingLineup ? 'Actualizando…' : 'Refrescar alineación'}</button></div>
           <div className="formation-header">{teamList.length ? teamList.map(team => <div key={team.id}><span>{team.nombre} <b>{team.formacion || 'Sin formación'}</b></span><Status state={team.alineacion_estado} /></div>) : <div><span>Local <b>vs</b> Visitante</span><span>Formaciones pendientes</span></div>}</div>
           <div className={`pitch ${pitchFilter !== 'Ambos XI' ? 'single-team' : ''}`}><div className="pitch-markings"><div className="pitch-outline" /><div className="halfway" /><div className="center-circle" /><div className="center-dot" /><div className="penalty-area top" /><div className="penalty-area bottom" /><div className="goal-area top" /><div className="goal-area bottom" /><div className="penalty-arc top" /><div className="penalty-arc bottom" /></div>
             {!data && <div className="pitch-empty"><span className="pitch-empty-icon"><Icon name="pitch" size={28} /></span><h3>El partido empieza con los datos.</h3><p>Conecta el servidor y ejecuta una simulación para ver los dos equipos sobre el campo.</p><span>LOCAL <i /> VISITANTE</span></div>}
