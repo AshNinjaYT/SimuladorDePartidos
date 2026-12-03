@@ -316,7 +316,10 @@ class SimulateRequest(BaseModel):
     barca_local: bool = False
     simulaciones: int = Field(default=100_000, ge=1_000, le=1_000_000)
     factor_arbitro: float | None = Field(default=None, ge=0.5, le=2.0)
-    bajas_manuales: list[ManualExclusion] = Field(default_factory=list)
+    bajas_manuales: list[ManualExclusion | str] = Field(default_factory=list)
+    altas_manuales: list[ManualExclusion | str] = Field(default_factory=list)
+    barca_xi_override: list[dict[str, Any]] = Field(default_factory=list)
+    rival_xi_override: list[dict[str, Any]] = Field(default_factory=list)
     alineacion_barca: list[str] | None = None
     event_id: str | None = None
     competition_slug: str = "esp.1"
@@ -463,14 +466,29 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     cache = CacheManager()
     ps_client = PlayerStatsClient(cache=cache)
 
-    # Resolve manual exclusions sent as {equipo_id, jugador_id}
-    barca_exclusions: list[str] = []
-    if req.bajas_manuales:
-        barca_squad, _ = ps_client.fetch_team_players("Barcelona", temporada=config.DEFAULT_TEMPORADA)
-        id_to_name = {p.athlete_id: p.name for p in barca_squad if p.athlete_id}
-        for item in req.bajas_manuales:
-            if item.equipo_id == "Barcelona":
-                barca_exclusions.append(id_to_name.get(item.jugador_id, item.jugador_id))
+    # Resolve manual exclusions and recoveries sent as {equipo_id, jugador_id} or plain strings
+    def _split_team_overrides(items: list[ManualExclusion | str]) -> tuple[list[str], list[str]]:
+        b_list: list[str] = []
+        r_list: list[str] = []
+        id_map_b: dict[str, str] = {}
+        if any(isinstance(x, ManualExclusion) for x in items):
+            try:
+                b_sq, _ = ps_client.fetch_team_players("Barcelona", temporada=config.DEFAULT_TEMPORADA)
+                id_map_b = {p.athlete_id: p.name for p in b_sq if p.athlete_id}
+            except Exception:
+                id_map_b = {}
+        for item in items:
+            if isinstance(item, str):
+                if item.strip():
+                    b_list.append(item.strip())
+            elif item.equipo_id == "Barcelona":
+                b_list.append(id_map_b.get(item.jugador_id, item.jugador_id))
+            else:
+                r_list.append(item.jugador_id)
+        return b_list, r_list
+
+    barca_exclusions, rival_exclusions = _split_team_overrides(req.bajas_manuales)
+    altas_barca, altas_rival = _split_team_overrides(req.altas_manuales)
 
     try:
         resultados = simular_partido(
@@ -486,6 +504,11 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             n_simulaciones=req.simulaciones,
             mostrar_reporte=False,
             force_refresh=req.forzar_actualizacion,
+            rival_exclusions=rival_exclusions or None,
+            altas_barca=altas_barca or None,
+            altas_rival=altas_rival or None,
+            barca_xi_override=req.barca_xi_override or None,
+            rival_xi_override=req.rival_xi_override or None,
         )
     except Exception as exc:
         logger.exception("Simulation failed")
@@ -625,6 +648,57 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
         for b in lu.get("rival_bajas_detectadas", [])
     ]
 
+    def _build_plantilla(
+        raw_squad: list[dict[str, Any]],
+        titulares_list: list[dict[str, Any]],
+        suplentes_list: list[dict[str, Any]],
+        bajas_list: list[dict[str, Any]],
+        headshots_map: dict[str, str | None],
+        all_names: list[str],
+    ) -> list[dict[str, Any]]:
+        by_name: dict[str, dict[str, Any]] = {}
+        for p in titulares_list + suplentes_list:
+            by_name[p["nombre"]] = p
+        baja_names = {b["nombre"].lower() for b in bajas_list if b.get("nombre")}
+        for raw in raw_squad:
+            nm = raw["name"]
+            if nm in by_name or nm.lower() in baja_names:
+                continue
+            sn = format_short_name(nm, all_names + [r["name"] for r in raw_squad])
+            pid = str(raw.get("athlete_id") or nm)
+            pos = _normalize_pos(raw.get("position", "M"))
+            hs = headshots_map.get(nm, raw.get("headshot_url") or None)
+            by_name[nm] = {
+                "id": pid,
+                "nombre": nm,
+                "nombre_corto": sn,
+                "short_name": sn,
+                "jersey": str(raw.get("jersey", "") or ""),
+                "posicion": pos,
+                "headshot_url": hs,
+                "minutos": 0.0,
+                "alineacion_estado": alineacion_estado,
+                "mercados": {},
+            }
+        return list(by_name.values())
+
+    barca_plantilla = _build_plantilla(
+        lu.get("barca_squad_raw", []),
+        barca_titulares,
+        barca_suplentes,
+        barca_bajas,
+        barca_headshots,
+        barca_all_names,
+    )
+    rival_plantilla = _build_plantilla(
+        lu.get("rival_squad_raw", []),
+        rival_titulares,
+        rival_suplentes,
+        rival_bajas,
+        rival_headshots,
+        rival_all_names,
+    )
+
     res_1x2 = resultados["result_markets"][:3]
     p_home_01 = res_1x2[0].probability
     p_draw_01 = res_1x2[1].probability
@@ -748,6 +822,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             "titulares": barca_titulares,
             "suplentes": barca_suplentes,
             "bajas": barca_bajas,
+            "plantilla": barca_plantilla,
         },
         "rival": {
             "id": rival_name,
@@ -758,6 +833,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             "titulares": rival_titulares,
             "suplentes": rival_suplentes,
             "bajas": rival_bajas,
+            "plantilla": rival_plantilla,
         },
         "barca_local": barca_local,
         "barca_logo": barca_logo,

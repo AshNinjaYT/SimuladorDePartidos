@@ -173,6 +173,8 @@ function positions(team: Team, isAway: boolean, both: boolean) {
   })
 }
 const BAJA_PRIORITY: Record<string, number> = { sancionado: 0, lesionado: 1, duda: 2 }
+type AltaManual = { teamId: string; teamName: string; id: string; nombre: string }
+type XiOverride = { out: string; in: string }
 
 export default function App() {
   const [base, setBase] = useState(() => { try { return localStorage.getItem('predict-api') || '' } catch { return '' } })
@@ -197,6 +199,11 @@ export default function App() {
   const [error, setError] = useState('')
   const [selected, setSelected] = useState('')
   const [manual, setManual] = useState<Member[]>([])
+  const [altas, setAltas] = useState<AltaManual[]>([])
+  const [barcaOverrides, setBarcaOverrides] = useState<XiOverride[]>([])
+  const [rivalOverrides, setRivalOverrides] = useState<XiOverride[]>([])
+  const [swapOpen, setSwapOpen] = useState(false)
+  const [benchPromoteId, setBenchPromoteId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [pitchFilter, setPitchFilter] = useState('Ambos XI')
   const [bench, setBench] = useState('barca')
@@ -249,17 +256,57 @@ export default function App() {
     }
   }, [schedDrawerOpen, schedTab, schedComp, schedOrder])
   const members: Member[] = data ? [data.barca, data.rival].flatMap(team => [...team.titulares.map(player => ({ team, player, starter: true })), ...team.suplentes.map(player => ({ team, player, starter: false }))]) : []
-  const detail = members.find(m => playerKey(m.team, m.player) === selected)
+  const allSearchableMembers: Member[] = data ? [data.barca, data.rival].flatMap(team => {
+    const starterIds = new Set(team.titulares.map(p => p.id))
+    return team.plantilla.map(player => ({ team, player, starter: starterIds.has(player.id) }))
+  }) : []
+  const detail = members.find(m => playerKey(m.team, m.player) === selected) || allSearchableMembers.find(m => playerKey(m.team, m.player) === selected)
   const home = data ? data.barca_local ? data.barca : data.rival : undefined
   const away = data ? data.barca_local ? data.rival : data.barca : undefined
-  const autoBajas = data ? [data.barca, data.rival].flatMap(team => team.bajas.map(b => ({ ...b, team }))) : []
+  const autoBajas = data ? [data.barca, data.rival].flatMap(team => team.bajas.filter(b => !altas.some(a => a.teamId === team.id && a.nombre === b.nombre)).map(b => ({ ...b, team }))) : []
   const unavailable = (member: Member) => autoBajas.some(b => b.team.id === member.team.id && b.id === member.player.id)
   const addManual = (member: Member) => {
     if (loading) return
     if (!manual.some(m => playerKey(m.team, m.player) === playerKey(member.team, member.player)) && !unavailable(member)) setManual([...manual, member])
     setSearch('')
   }
-  const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setError('') }
+  const addAlta = (team: Team, b: { id: string; nombre: string }) => {
+    if (loading) return
+    if (!altas.some(a => a.teamId === team.id && a.nombre === b.nombre)) {
+      setAltas([...altas, { teamId: team.id, teamName: team.nombre, id: b.id, nombre: b.nombre }])
+    }
+  }
+  const applyLocalSwap = (team: Team, outPlayer: Player, inPlayer: Player) => {
+    if (!data || outPlayer.nombre === inPlayer.nombre) return
+    const isBarca = team.id === data.barca.id
+    const op: XiOverride = { out: outPlayer.nombre, in: inPlayer.nombre }
+    if (isBarca) setBarcaOverrides(prev => [...prev, op])
+    else setRivalOverrides(prev => [...prev, op])
+
+    const patchTeam = (t: Team): Team => {
+      const outIdx = t.titulares.findIndex(p => p.nombre === outPlayer.nombre)
+      if (outIdx < 0) return t
+      const inStarterIdx = t.titulares.findIndex(p => p.nombre === inPlayer.nombre)
+      const nextTitulares = [...t.titulares]
+      let nextSuplentes = [...t.suplentes]
+      if (inStarterIdx >= 0) {
+        const a = nextTitulares[outIdx], b = nextTitulares[inStarterIdx]
+        nextTitulares[outIdx] = { ...b, formation_place: a.formation_place, tactical_role: a.tactical_role, line_index: a.line_index, slot_ratio: a.slot_ratio }
+        nextTitulares[inStarterIdx] = { ...a, formation_place: b.formation_place, tactical_role: b.tactical_role, line_index: b.line_index, slot_ratio: b.slot_ratio }
+      } else {
+        const a = nextTitulares[outIdx]
+        nextTitulares[outIdx] = { ...inPlayer, formation_place: a.formation_place, tactical_role: a.tactical_role, line_index: a.line_index, slot_ratio: a.slot_ratio, minutos: a.line_index === 0 ? 90 : 78 }
+        nextSuplentes = [{ ...a, minutos: 22 }, ...nextSuplentes.filter(s => s.nombre !== inPlayer.nombre)]
+      }
+      return { ...t, titulares: nextTitulares, suplentes: nextSuplentes }
+    }
+    setData({ ...data, barca: isBarca ? patchTeam(data.barca) : data.barca, rival: !isBarca ? patchTeam(data.rival) : data.rival })
+    setSelected(playerKey(team, inPlayer))
+    setSwapOpen(false)
+    setBenchPromoteId(null)
+  }
+  const hasPendingChanges = manual.length > 0 || altas.length > 0 || barcaOverrides.length > 0 || rivalOverrides.length > 0
+  const changeSettings = () => { generation.current++; setData(null); setSelected(''); setManual([]); setAltas([]); setBarcaOverrides([]); setRivalOverrides([]); setSwapOpen(false); setBenchPromoteId(null); setError('') }
   async function simulateMatch(opts?: { rivalId?: string; isLocal?: boolean; eventId?: string | null; compSlug?: string; metaObj?: Meta; forceRefresh?: boolean }) {
     const m = opts?.metaObj || meta
     const rId = opts?.rivalId ?? opponent
@@ -272,6 +319,9 @@ export default function App() {
         barca_local: opts?.isLocal ?? (venue === 'local'),
         simulaciones: Number(iterations),
         bajas_manuales: manual.map(x => ({ equipo_id: x.team.id, jugador_id: x.player.id })),
+        altas_manuales: altas.map(a => ({ equipo_id: a.teamId, jugador_id: a.nombre })),
+        barca_xi_override: barcaOverrides,
+        rival_xi_override: rivalOverrides,
         event_id: opts?.eventId !== undefined ? opts.eventId : activeEventId,
         competition_slug: opts?.compSlug ?? activeCompSlug,
         forzar_actualizacion: opts?.forceRefresh ?? false,
@@ -298,7 +348,7 @@ export default function App() {
       compSlug: m.competition_slug,
     })
   }
-  const searchResults = search ? members.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
+  const searchResults = search ? allSearchableMembers.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
   const benchTeam = data ? bench === 'barca' ? data.barca : data.rival : undefined
   const teamList = data ? pitchFilter === 'Solo Barça' ? [data.barca] : pitchFilter === 'Solo Rival' ? [data.rival] : [home!, away!] : []
   const marketPlayers = members.filter(m => playersFilter === 'Ambos' || (playersFilter === 'FC Barcelona' ? m.team.id === data?.barca.id : m.team.id === data?.rival.id))
@@ -504,11 +554,59 @@ export default function App() {
           </div><div className="pitch-footer"><span><i /> Probabilidad de gol</span><span>TaP: tiros a puerta</span><span>Selecciona cualquier jugador</span></div>
         </div>
         <div className="detail-column">
-          <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}</> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
+          <div className="player-card card">{detail ? <><div className="player-detail-header"><Portrait player={detail.player} className="detail-photo" /><div className="player-heading"><h2>{detail.player.nombre}</h2><div className="player-club"><Logo team={detail.team} />{detail.team.nombre}</div><p>{detail.player.jersey && `#${detail.player.jersey} · `}{detail.player.tactical_role || detail.player.posicion || 'Posición sin confirmar'} · {fmt(detail.player.minutos, 0)} min</p></div><div className="player-actions">{detail.starter && <button type="button" className="swap-button" onClick={() => setSwapOpen(o => !o)}>Cambiar jugador</button>}<button className="exclude-button" disabled={unavailable(detail)} onClick={() => addManual(detail)}><Icon name="close" size={12} />{unavailable(detail) ? 'Baja detectada' : 'Marcar como baja'}</button></div></div>{detail.starter ? <Status state={detail.player.estado || detail.team.alineacion_estado} starter /> : <span className="bench-label">Suplente</span>}
+          {swapOpen && detail.starter && (() => {
+            const team = detail.team
+            const starterNames = new Set(team.titulares.map(p => p.nombre))
+            const manualExcluded = new Set(manual.filter(m => m.team.id === team.id).map(m => m.player.nombre))
+            const recoveredSet = new Set(altas.filter(a => a.teamId === team.id).map(a => a.nombre))
+            const recoveredExtras: Player[] = altas
+              .filter(a => a.teamId === team.id && !team.plantilla.some(p => p.nombre === a.nombre) && !starterNames.has(a.nombre))
+              .map(a => ({ id: a.id || a.nombre, nombre: a.nombre, nombre_corto: a.nombre, short_name: a.nombre, jersey: '', posicion: 'M', formation_place: null, tactical_role: '', line_index: null, slot_ratio: null, headshot_url: '', minutos: 0, estado: null, fila: null, orden: null, mercados: {} }))
+            const benchAndSquad = [...team.plantilla.filter(p => !starterNames.has(p.nombre) && !manualExcluded.has(p.nombre)), ...recoveredExtras]
+            const otherStarters = team.titulares.filter(p => p.nombre !== detail.player.nombre)
+            return (
+              <div className="swap-popover">
+                <div className="swap-popover-head">
+                  <strong>Sustituir a {detail.player.short_name || detail.player.nombre_corto}</strong>
+                  <button type="button" onClick={() => setSwapOpen(false)} aria-label="Cerrar selector"><Icon name="close" size={12} /></button>
+                </div>
+                <div className="swap-group-title">Suplentes y plantilla disponible</div>
+                <div className="swap-list">
+                  {benchAndSquad.length ? benchAndSquad.map(cand => (
+                    <button key={cand.nombre} type="button" className="swap-option" onClick={() => applyLocalSwap(team, detail.player, cand)}>
+                      <Portrait player={cand} />
+                      <span className="swap-option-info">
+                        <b>{cand.jersey ? `#${cand.jersey} ` : ''}{cand.nombre}</b>
+                        <small>{cand.posicion || 'JUG'}</small>
+                      </span>
+                      {recoveredSet.has(cand.nombre) && <em className="recovered-pill">Recuperado</em>}
+                    </button>
+                  )) : <span className="muted">Sin suplentes disponibles</span>}
+                </div>
+                <div className="swap-group-title">Intercambiar posición con titular</div>
+                <div className="swap-list">
+                  {otherStarters.map(st => (
+                    <button key={st.nombre} type="button" className="swap-option" onClick={() => applyLocalSwap(team, detail.player, st)}>
+                      <Portrait player={st} />
+                      <span className="swap-option-info">
+                        <b>{st.jersey ? `#${st.jersey} ` : ''}{st.short_name || st.nombre_corto}</b>
+                        <small>{st.tactical_role || st.posicion}</small>
+                      </span>
+                      <em className="swap-pill">Intercambiar</em>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })()}
+          {hasPendingChanges && <button type="button" className="apply-button pending-apply" onClick={simulate} disabled={loading}>Aplicar cambios y Re-simular<Icon name="arrow" size={13} /></button>}
+          </> : <div className="player-placeholder"><span className="avatar-placeholder">—</span><div><h2>Detalle del jugador</h2><p>Selecciona un titular o un suplente de cualquier equipo.</p></div></div>}
             <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
           </div>
           <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas por club</h3>{data ? <div className="bajas-clubs">{[data.barca, data.rival].map(t => {
-            const sorted = [...t.bajas].sort((a, b) => (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9) - (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9))
+            const visibleBajas = t.bajas.filter(b => !altas.some(a => a.teamId === t.id && a.nombre === b.nombre))
+            const sorted = [...visibleBajas].sort((a, b) => (BAJA_PRIORITY[(a.estado || 'lesionado').toLowerCase()] ?? 9) - (BAJA_PRIORITY[(b.estado || 'lesionado').toLowerCase()] ?? 9))
             return (
               <div key={t.id} className="bajas-club-block">
                 <div className="bajas-club-header">
@@ -527,7 +625,10 @@ export default function App() {
                             <strong>{b.nombre}</strong>
                             <span className="baja-reason">{b.motivo || 'Motivo no informado'}</span>
                           </div>
-                          <em className={`baja-badge ${st}`}>{stLbl}</em>
+                          <div className="baja-row-actions">
+                            <em className={`baja-badge ${st}`}>{stLbl}</em>
+                            <button type="button" className="alta-btn" onClick={() => addAlta(t, b)}>Ya disponible</button>
+                          </div>
                         </div>
                       )
                     })}
@@ -537,8 +638,41 @@ export default function App() {
                 )}
               </div>
             )
-          })}</div> : <p className="muted">Pendiente de información del servidor.</p>}<h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
-          <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => setBench(value)}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => <button className={`substitute ${selected === playerKey(benchTeam, player) ? 'active' : ''}`} key={player.id} onClick={() => setSelected(playerKey(benchTeam, player))}><Portrait player={player} /><span className="substitute-info"><strong>{player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span><span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span><span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span></button>) : <Empty title="Sin suplentes disponibles" text="El banquillo aparecerá con la respuesta de la API." />}</div></div>
+          })}</div> : <p className="muted">Pendiente de información del servidor.</p>}
+          {altas.length > 0 && <><h3>Altas manuales (recuperados)</h3><div className="excluded-chips">{altas.map(a => <span key={`${a.teamId}:${a.nombre}`} className="alta-chip">{a.nombre} <small>{a.teamName}</small><button type="button" aria-label={`Deshacer alta de ${a.nombre}`} onClick={() => setAltas(altas.filter(x => !(x.teamId === a.teamId && x.nombre === a.nombre)))}>Deshacer</button></span>)}</div></>}
+          <h3>Bajas manuales</h3><div className="search-box"><Icon name="search" size={14} /><input aria-label="Buscar jugador para excluir" placeholder="Buscar en ambos equipos…" value={search} disabled={!data} onChange={e => setSearch(e.target.value)} />{search && <div className="search-results">{searchResults.length ? searchResults.map(m => <button key={playerKey(m.team, m.player)} onClick={() => addManual(m)}>{m.player.nombre}<small>{m.team.nombre}</small></button>) : <span>Sin coincidencias disponibles</span>}</div>}</div><div className="excluded-chips">{manual.map(m => <span key={playerKey(m.team, m.player)}>{m.player.nombre}<button aria-label={`Quitar baja de ${m.player.nombre}`} onClick={() => setManual(manual.filter(b => playerKey(b.team, b.player) !== playerKey(m.team, m.player)))}><Icon name="close" size={11} /></button></span>)}</div><button className="apply-button" onClick={simulate} disabled={!data || loading}>Aplicar y Re-simular<Icon name="arrow" size={13} /></button></div></div>
+          <div className="substitutes-card card"><div className="small-heading"><h2>Banquillos</h2><span>Minutos esperados</span></div><div className="bench-tabs segmented">{[['barca', 'Suplentes Barça'], ['rival', 'Suplentes Rival']].map(([value, label]) => <button key={value} className={bench === value ? 'active' : ''} onClick={() => { setBench(value); setBenchPromoteId(null) }}>{label}</button>)}</div><div className="bench-list">{benchTeam?.suplentes.length ? benchTeam.suplentes.map(player => {
+            const pKey = playerKey(benchTeam, player)
+            const isPicking = benchPromoteId === pKey
+            return (
+              <div key={player.id} className="substitute-wrap">
+                <div className={`substitute ${selected === pKey ? 'active' : ''}`}>
+                  <button type="button" className="substitute-main" onClick={() => setSelected(pKey)}>
+                    <Portrait player={player} />
+                    <span className="substitute-info"><strong>{player.short_name || player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span>
+                    <span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span>
+                    <span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span>
+                  </button>
+                  <div className="substitute-actions">
+                    <button type="button" className="sub-action-btn promote" onClick={() => setBenchPromoteId(isPicking ? null : pKey)}>Poner de titular</button>
+                    <button type="button" className="sub-action-btn injure" onClick={() => addManual({ team: benchTeam, player, starter: false })}>Baja</button>
+                  </div>
+                </div>
+                {isPicking && (
+                  <div className="bench-promote-picker">
+                    <span>Sustituir a:</span>
+                    <div className="bench-promote-list">
+                      {benchTeam.titulares.map(st => (
+                        <button key={st.nombre} type="button" onClick={() => applyLocalSwap(benchTeam, st, player)}>
+                          {st.short_name || st.nombre_corto} <small>({st.tactical_role || st.posicion})</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          }) : <Empty title="Sin suplentes disponibles" text="El banquillo aparecerá con la respuesta de la API." />}</div></div>
         </div>
       </section>
       <section className="statistics-section"><div className="statistics-heading"><div><span className="eyebrow">EXPLORA LOS ESCENARIOS</span><h2>Cada probabilidad, en perspectiva.</h2></div><div className="probability-legend"><span><i className="green" />≥ 70%</span><span><i className="amber" />45–69.9%</span><span><i className="red" />&lt; 45%</span></div></div><div className="tabs" role="tablist" aria-label="Categorías de estadísticas">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>

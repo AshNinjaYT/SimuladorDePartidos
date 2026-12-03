@@ -69,6 +69,11 @@ def simular_partido(
     export_json: str | Path | None = None,
     force_refresh: bool = False,
     cache_dir: str | Path | None = None,
+    rival_exclusions: list[str] | None = None,
+    altas_barca: list[str] | None = None,
+    altas_rival: list[str] | None = None,
+    barca_xi_override: list[dict[str, Any]] | None = None,
+    rival_xi_override: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Simulate a match for FC Barcelona and return all computed markets and metadata."""
     cache = CacheManager(cache_dir=cache_dir)
@@ -110,6 +115,11 @@ def simular_partido(
         event_id=event_id,
         competition_slug=competition_slug,
         force_refresh=force_refresh,
+        rival_exclusions=rival_exclusions,
+        altas_barca=altas_barca,
+        altas_rival=altas_rival,
+        barca_xi_override=barca_xi_override,
+        rival_xi_override=rival_xi_override,
     )
 
     # Ensure rival has historical match data (SP1 -> European domestic league -> ESPN schedule fallback)
@@ -174,6 +184,33 @@ def simular_partido(
         referee_factor=referee_factor,
         referee_fouls_factor=referee_fouls_factor,
     )
+    if any([excluir_jugadores, rival_exclusions, altas_barca, altas_rival, barca_xi_override, rival_xi_override]):
+        from dataclasses import replace as _dc_replace
+
+        def _xi_xg_ratio(starters_list: list[tuple[Any, float]], full_squad: list[Any]) -> float:
+            if not starters_list or len(full_squad) < 11:
+                return 1.0
+            xi_xg = sum(float(getattr(p, "xg_per_90", 0.0)) for p, _ in starters_list)
+            base_top = sorted((float(getattr(p, "xg_per_90", 0.0)) for p in full_squad), reverse=True)[:11]
+            base_xg = max(0.4, sum(base_top))
+            ratio = 1.0 + 0.25 * ((xi_xg / base_xg) - 1.0)
+            return max(0.88, min(1.12, ratio))
+
+        b_ratio = _xi_xg_ratio(match_ctx.barca_lineup.starters, barca_players)
+        r_ratio = _xi_xg_ratio(match_ctx.rival_lineup.starters, rival_players)
+        if barca_es_local:
+            expectations = _dc_replace(
+                expectations,
+                lambda_home=expectations.lambda_home * b_ratio,
+                lambda_away=expectations.lambda_away * r_ratio,
+            )
+        else:
+            expectations = _dc_replace(
+                expectations,
+                lambda_home=expectations.lambda_home * r_ratio,
+                lambda_away=expectations.lambda_away * b_ratio,
+            )
+
     dispersions = estimate_league_dispersions(matches_df)
 
     # Run match simulation
@@ -320,6 +357,28 @@ def simular_partido(
             for p, m in rival_subs
         ],
         "rival_bajas_detectadas": match_ctx.rival_lineup.bajas_detectadas,
+        "barca_squad_raw": [
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": round(float(p.minutes), 1),
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
+            for p in barca_players
+        ],
+        "rival_squad_raw": [
+            {
+                "name": p.name,
+                "position": p.position,
+                "minutes": round(float(p.minutes), 1),
+                "jersey": p.jersey,
+                "headshot_url": p.headshot_url,
+                "athlete_id": p.athlete_id,
+            }
+            for p in rival_players
+        ],
     }
 
     ev_results = evaluar_cuotas(resultados, cuotas_casa) if cuotas_casa else None

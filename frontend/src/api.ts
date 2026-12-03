@@ -8,7 +8,7 @@ export type Player = {
 }
 export type Team = {
   id: string; nombre: string; logo_url: string; formacion: string; alineacion_estado: LineupStatus
-  titulares: Player[]; suplentes: Player[]; bajas: { id: string; nombre: string; estado?: string; motivo: string; fuente?: string }[]
+  titulares: Player[]; suplentes: Player[]; plantilla: Player[]; bajas: { id: string; nombre: string; estado?: string; motivo: string; fuente?: string }[]
 }
 export type Meta = { equipos: { id: string; nombre: string; logo_url: string }[]; barca_id: string }
 export type ScheduleMatch = {
@@ -124,11 +124,15 @@ function parsePlayer(value: unknown): Player {
 function parseTeam(value: unknown): Team {
   const t = object(value)
   if (!id(t.id) || !text(t.nombre)) throw new Error('La API no ha enviado la identidad de ambos equipos.')
+  const titulares = array(t.titulares).map(parsePlayer).filter(p => p.id && p.nombre)
+  const suplentes = array(t.suplentes).map(parsePlayer).filter(p => p.id && p.nombre)
+  const parsedPlantilla = array(t.plantilla).map(parsePlayer).filter(p => p.id && p.nombre)
   return {
     id: id(t.id), nombre: text(t.nombre), logo_url: text(t.logo_url), formacion: text(t.formacion),
     alineacion_estado: status(t.alineacion_estado),
-    titulares: array(t.titulares).map(parsePlayer).filter(p => p.id && p.nombre),
-    suplentes: array(t.suplentes).map(parsePlayer).filter(p => p.id && p.nombre),
+    titulares,
+    suplentes,
+    plantilla: parsedPlantilla.length ? parsedPlantilla : [...titulares, ...suplentes],
     bajas: array(t.bajas).map(v => { const b = object(v); return { id: id(b.id), nombre: text(b.nombre), estado: text(b.estado), motivo: text(b.motivo), fuente: text(b.fuente) } }),
   }
 }

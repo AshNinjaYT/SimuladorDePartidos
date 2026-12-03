@@ -310,6 +310,160 @@ def _validate_and_sync_lineup(
     return ordered, tactical_slots, computed_fmt
 
 
+def apply_team_lineup_overrides(
+    team_lu: TeamLineupContext,
+    squad: list[PlayerStats],
+    bajas_manuales: list[str] | None = None,
+    altas_manuales: list[str] | None = None,
+    xi_override: list[dict[str, Any]] | None = None,
+) -> TeamLineupContext:
+    """Apply manual recoveries (altas), manual exclusions (bajas), and XI substitutions/swaps."""
+    from src.scrapers.probable_lineups import _find_same_role_replacement, _role_bucket
+
+    altas_tokens = _parse_exclusion_list(altas_manuales or [])
+    bajas_tokens = _parse_exclusion_list(bajas_manuales or [])
+
+    def _matches_tokens(name: str, tokens: list[str]) -> bool:
+        if not tokens:
+            return False
+        norm = _strip_accents(name).lower()
+        return any(tok in norm or match_player_name_strict(name, tok) for tok in tokens)
+
+    # 1. Altas manuales: remove from bajas_detectadas and ensure recovered players are in subs/available
+    remaining_bajas: list[dict[str, str]] = []
+    recovered_names: list[str] = []
+    for b in team_lu.bajas_detectadas:
+        b_name = str(b.get("nombre") or b.get("name") or "")
+        if b_name and _matches_tokens(b_name, altas_tokens):
+            recovered_names.append(b_name)
+        else:
+            remaining_bajas.append(b)
+    for tok in (altas_manuales or []):
+        if tok and not any(_matches_tokens(rn, [tok]) for rn in recovered_names):
+            recovered_names.append(tok)
+
+    starters = list(team_lu.starters)
+    subs = list(team_lu.subs)
+    tactical_slots = {k: dict(v) for k, v in (team_lu.tactical_slots or {}).items()}
+
+    existing_names = {p.name for p, _ in starters + subs}
+    for rec_name in recovered_names:
+        if any(_matches_tokens(en, [rec_name]) for en in existing_names):
+            continue
+        p_rec = next((p for p in squad if match_player_name_strict(p.name, rec_name)), None)
+        if p_rec is None:
+            p_rec = next((p for p in squad if _matches_tokens(p.name, [rec_name])), None)
+        if p_rec is not None and not _matches_tokens(p_rec.name, bajas_tokens):
+            subs.insert(0, (p_rec, 22.0))
+            existing_names.add(p_rec.name)
+
+    # 2. XI Overrides (substitutions or starter swaps)
+    if xi_override:
+        for op in xi_override:
+            if not isinstance(op, dict):
+                continue
+            out_idx: int | None = None
+            if "slot_index" in op and isinstance(op["slot_index"], int):
+                if 0 <= op["slot_index"] < len(starters):
+                    out_idx = op["slot_index"]
+            elif op.get("out"):
+                out_name = str(op["out"])
+                out_idx = next(
+                    (i for i, (p, _) in enumerate(starters) if match_player_name_strict(p.name, out_name) or _matches_tokens(p.name, [_strip_accents(out_name).lower()])),
+                    None,
+                )
+
+            in_name = str(op.get("in") or op.get("player_name") or "").strip()
+            if out_idx is None or not in_name:
+                continue
+
+            out_p, _ = starters[out_idx]
+            out_slot = dict(tactical_slots.get(out_p.name) or {})
+
+            # Check if in_name is already a starter (swap positions!)
+            in_starter_idx = next(
+                (i for i, (p, _) in enumerate(starters) if match_player_name_strict(p.name, in_name) or _matches_tokens(p.name, [_strip_accents(in_name).lower()])),
+                None,
+            )
+            if in_starter_idx is not None:
+                if in_starter_idx == out_idx:
+                    continue
+                in_p, in_m = starters[in_starter_idx]
+                in_slot = dict(tactical_slots.get(in_p.name) or {})
+                starters[out_idx] = (in_p, 90.0 if out_slot.get("line_index") == 0 else in_m)
+                starters[in_starter_idx] = (out_p, 90.0 if in_slot.get("line_index") == 0 else starters[out_idx][1])
+                tactical_slots[in_p.name] = out_slot
+                tactical_slots[out_p.name] = in_slot
+                continue
+
+            # Otherwise find in subs or squad
+            in_sub_idx = next(
+                (i for i, (p, _) in enumerate(subs) if match_player_name_strict(p.name, in_name) or _matches_tokens(p.name, [_strip_accents(in_name).lower()])),
+                None,
+            )
+            if in_sub_idx is not None:
+                in_p, _ = subs.pop(in_sub_idx)
+            else:
+                in_p = next((p for p in squad if match_player_name_strict(p.name, in_name)), None)
+                if in_p is None:
+                    in_p = next((p for p in squad if _matches_tokens(p.name, [_strip_accents(in_name).lower()])), None)
+            if in_p is None:
+                continue
+
+            starter_mins = 90.0 if out_slot.get("line_index") == 0 else min(88.0, max(75.0, in_p.minutes / max(1, in_p.appearances)))
+            starters[out_idx] = (in_p, starter_mins)
+            tactical_slots[in_p.name] = out_slot
+            if not _matches_tokens(out_p.name, bajas_tokens):
+                subs.insert(0, (out_p, 22.0))
+
+    # 3. Bajas manuales: remove from subs and replace any excluded starter by same-role available player
+    if bajas_tokens:
+        subs = [(p, m) for p, m in subs if not _matches_tokens(p.name, bajas_tokens)]
+        used_names = {p.name for p, _ in starters}
+        for idx, (p, _) in enumerate(starters):
+            if not _matches_tokens(p.name, bajas_tokens):
+                continue
+            slot = dict(tactical_slots.get(p.name) or {})
+            bucket = _role_bucket(str(slot.get("tactical_role", "")), p.position)
+            # Prefer matching sub first, then squad
+            sub_cand = next(
+                (sp for sp, _ in subs if sp.name not in used_names and sp.position == ("G" if bucket == "GK" else p.position)),
+                None,
+            )
+            rep = sub_cand or _find_same_role_replacement(bucket, squad, used_names, remaining_bajas, bajas_tokens)
+            if rep is not None:
+                subs = [(sp, sm) for sp, sm in subs if sp.name != rep.name]
+                used_names.add(rep.name)
+                rep_mins = 90.0 if slot.get("line_index") == 0 else min(88.0, max(75.0, rep.minutes / max(1, rep.appearances)))
+                starters[idx] = (rep, rep_mins)
+                tactical_slots[rep.name] = slot
+
+    starters, tactical_slots, synced_fmt = _validate_and_sync_lineup(
+        starters, tactical_slots, team_lu.formation
+    )
+
+    # Ensure subs don't duplicate starters and keep up to 10 bench options
+    starter_names = {p.name for p, _ in starters}
+    clean_subs: list[tuple[PlayerStats, float]] = []
+    seen_subs: set[str] = set()
+    for sp, sm in subs:
+        if sp.name not in starter_names and sp.name not in seen_subs and not _matches_tokens(sp.name, bajas_tokens):
+            clean_subs.append((sp, sm))
+            seen_subs.add(sp.name)
+
+    return TeamLineupContext(
+        team=team_lu.team,
+        team_id=team_lu.team_id,
+        logo_url=team_lu.logo_url,
+        formation=synced_fmt,
+        starters=starters,
+        subs=clean_subs[:10],
+        bajas_detectadas=remaining_bajas,
+        bajas_manuales=list(bajas_manuales or team_lu.bajas_manuales),
+        tactical_slots=tactical_slots,
+    )
+
+
 @dataclass
 class MatchContext:
     """Complete real-world context for a Barcelona match."""
@@ -1231,6 +1385,11 @@ class MatchContextClient:
         event_id: str | None = None,
         competition_slug: str = "esp.1",
         force_refresh: bool = False,
+        rival_exclusions: list[str] | None = None,
+        altas_barca: list[str] | None = None,
+        altas_rival: list[str] | None = None,
+        barca_xi_override: list[dict[str, Any]] | None = None,
+        rival_xi_override: list[dict[str, Any]] | None = None,
     ) -> MatchContext:
         """Build complete real-world match context for Barcelona vs Rival."""
         rival_canon = normalize_team_name(rival)
@@ -1554,6 +1713,23 @@ class MatchContextClient:
             "esp.copa_del_rey": "Copa del Rey",
             "esp.super_cup": "Supercopa de España",
         }
+
+        if manual_display or altas_barca or barca_xi_override:
+            barca_lu = apply_team_lineup_overrides(
+                barca_lu,
+                barca_squad,
+                bajas_manuales=manual_display,
+                altas_manuales=altas_barca,
+                xi_override=barca_xi_override,
+            )
+        if rival_exclusions or altas_rival or rival_xi_override:
+            rival_lu = apply_team_lineup_overrides(
+                rival_lu,
+                rival_squad,
+                bajas_manuales=rival_exclusions,
+                altas_manuales=altas_rival,
+                xi_override=rival_xi_override,
+            )
 
         return MatchContext(
             event_id=ev_id,

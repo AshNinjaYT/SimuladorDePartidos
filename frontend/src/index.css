@@ -198,3 +198,43 @@ select { width: 100%; height: 38px; padding: 0 25px 0 10px; background: #202020;
 .baja-player { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .baja-player strong { font-size: 11px; font-weight: 500; color: #E4E4E7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .baja-reason { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Interactive Squad & XI Override Controls */
+.player-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.swap-button { display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: #1B1B1B; border: 1px solid #303030; color: #E4E4E7; border-radius: 5px; white-space: nowrap; font-size: 8px; cursor: pointer; }
+.swap-button:hover { background: #262626; border-color: #444; }
+.swap-popover { margin-top: 12px; background: #141414; border: 1px solid #2A2A2A; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.swap-popover-head { display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #F4F4F5; }
+.swap-popover-head button { background: none; border: 0; color: var(--muted); cursor: pointer; display: flex; padding: 2px; }
+.swap-group-title { font-size: 8px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); margin-top: 2px; }
+.swap-list { display: flex; flex-direction: column; gap: 4px; }
+.swap-option { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border-radius: 6px; border: 1px solid #222; background: #1A1A1A; color: #E4E4E7; text-align: left; cursor: pointer; font-size: 10px; }
+.swap-option:hover { border-color: #3F3F46; background: #222; }
+.swap-option .portrait { width: 24px; height: 24px; font-size: 7px; }
+.swap-option-info { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.swap-option-info b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swap-option-info small { font-size: 8px; color: var(--muted); }
+.recovered-pill { font-style: normal; font-size: 8px; font-weight: 600; padding: 2px 5px; border-radius: 999px; background: rgba(34, 197, 94, 0.16); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.35); }
+.swap-pill { font-style: normal; font-size: 8px; color: var(--muted); }
+.pending-apply { margin-top: 10px; }
+.baja-row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.alta-btn { font-size: 8px; padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.10); color: #86EFAC; cursor: pointer; white-space: nowrap; }
+.alta-btn:hover { background: rgba(34, 197, 94, 0.22); }
+.alta-chip { border-color: rgba(34, 197, 94, 0.35) !important; background: rgba(34, 197, 94, 0.08) !important; color: #86EFAC; }
+.alta-chip small { color: var(--muted); font-size: 7px; }
+.alta-chip button { font-size: 8px; color: #D4D4D8; margin-left: 2px; }
+.substitute-wrap { border-bottom: 1px solid #262626; }
+.substitute-wrap:last-child { border-bottom: 0; }
+.substitute-wrap .substitute { border-bottom: 0; padding: 8px 0; justify-content: space-between; }
+.substitute-main { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; background: none; border: 0; color: inherit; text-align: left; cursor: pointer; padding: 2px 0; }
+.substitute-main > span:not(.substitute-info):not(.portrait) { white-space: nowrap; min-width: 44px; text-align: right; }
+.substitute-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.sub-action-btn { font-size: 8px; padding: 3px 6px; border-radius: 4px; border: 1px solid #303030; background: #1B1B1B; color: #D4D4D8; cursor: pointer; white-space: nowrap; }
+.sub-action-btn.promote:hover { border-color: rgba(34, 197, 94, 0.5); color: #86EFAC; }
+.sub-action-btn.injure:hover { border-color: rgba(239, 68, 68, 0.5); color: #FCA5A5; }
+.bench-promote-picker { padding: 6px 8px 10px; background: #141414; border-radius: 6px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 6px; }
+.bench-promote-picker > span { font-size: 8px; color: var(--muted); }
+.bench-promote-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.bench-promote-list button { font-size: 8px; padding: 3px 7px; border-radius: 4px; border: 1px solid #2E2E2E; background: #1D1D1D; color: #E4E4E7; cursor: pointer; }
+.bench-promote-list button:hover { border-color: var(--green); color: #FFFFFF; }
+.bench-promote-list small { color: var(--muted); font-size: 7px; }

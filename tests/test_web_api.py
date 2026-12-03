@@ -510,3 +510,37 @@ def test_probable_lineups_role_aware_and_celta_vigo() -> None:
     _assert_team_lineup_invariants(d["rival"])
     barca_short_names = [p["short_name"] for p in d["barca"]["titulares"]]
     assert "García" not in barca_short_names  # Joan García & Eric García must be disambiguated
+
+
+def test_interactive_altas_bajas_and_xi_overrides() -> None:
+    base = client.post(
+        "/api/simulate",
+        json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000},
+    ).json()
+    assert len(base["barca"]["plantilla"]) >= 11
+    assert len(base["rival"]["plantilla"]) >= 11
+
+    out_player = base["barca"]["titulares"][-1]  # Striker (Raphinha)
+    in_player = base["barca"]["suplentes"][0]
+    baja_name = base["barca"]["bajas"][0]["nombre"] if base["barca"]["bajas"] else None
+
+    payload: dict[str, Any] = {
+        "rival_id": "Celta Vigo",
+        "barca_local": True,
+        "simulaciones": 5_000,
+        "barca_xi_override": [{"out": out_player["nombre"], "in": in_player["nombre"]}],
+    }
+    if baja_name:
+        payload["altas_manuales"] = [{"equipo_id": "Barcelona", "jugador_id": baja_name}]
+
+    updated = client.post("/api/simulate", json=payload).json()
+    _assert_team_lineup_invariants(updated["barca"])
+    _assert_team_lineup_invariants(updated["rival"])
+
+    new_starter = next((p for p in updated["barca"]["titulares"] if p["nombre"] == in_player["nombre"]), None)
+    assert new_starter is not None
+    assert new_starter["line_index"] == out_player["line_index"]
+    assert new_starter["slot_ratio"] == out_player["slot_ratio"]
+    assert any(p["nombre"] == out_player["nombre"] for p in updated["barca"]["suplentes"])
+    if baja_name:
+        assert not any(b["nombre"] == baja_name for b in updated["barca"]["bajas"])
