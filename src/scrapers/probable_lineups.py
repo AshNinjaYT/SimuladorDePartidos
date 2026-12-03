@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from typing import Any
@@ -14,6 +15,8 @@ from src.scrapers.cache_manager import CacheManager
 from src.scrapers.football_data import normalize_team_name
 from src.scrapers.media_resolver import _FF_SLUG_ALIASES, match_player_name_strict
 from src.scrapers.player_stats import PlayerStats
+
+logger = logging.getLogger(__name__)
 
 _HEADERS = {
     "User-Agent": (
@@ -215,6 +218,8 @@ def _build_lineup_from_positioned_nodes(
     manual_exclusions: list[str],
     source_label: str,
     depth_gap_threshold: float,
+    respect_curated_xi: bool = True,
+    lineup_state: str = "probable",
 ) -> dict[str, Any] | None:
     """Cluster 11 positioned nodes (depth 0..1 GK->ST, width 0..1 L->R) into tactical_slots."""
     if len(nodes) != 11:
@@ -238,6 +243,7 @@ def _build_lineup_from_positioned_nodes(
     used_names: set[str] = set()
 
     pending_replacements: list[tuple[int, int, float, str, int]] = []
+    effective_bajas = [] if respect_curated_xi else bajas_detectadas
 
     for line_idx, grp in enumerate(clusters):
         grp_sorted = sorted(grp, key=lambda n: float(n["width"]))
@@ -246,7 +252,9 @@ def _build_lineup_from_positioned_nodes(
             role, fp = _role_label_for_slot(line_idx, count, col_idx, total_lines)
             slot_r = 0.50 if count == 1 else round(max(0.05, min(0.95, float(item["width"]))), 2)
             p_obj = _match_squad_player(item["name"], squad, team_name)
-            if p_obj.name in used_names or _is_unavailable(p_obj.name, bajas_detectadas, manual_exclusions):
+            if item.get("jersey") and not getattr(p_obj, "jersey", ""):
+                p_obj.jersey = str(item["jersey"])
+            if p_obj.name in used_names or _is_unavailable(p_obj.name, effective_bajas, manual_exclusions):
                 pending_replacements.append((len(starters), line_idx, slot_r, role, fp))
                 starters.append((p_obj, _est_minutes(p_obj, True)))
             else:
@@ -304,11 +312,12 @@ def _build_lineup_from_positioned_nodes(
         "subs": subs,
         "tactical_slots": tactical_slots,
         "source": source_label,
+        "lineup_state": lineup_state,
     }
 
 
 class ProbableLineupClient:
-    """Fetches real predicted lineups from FútbolFantasy, FotMob, Jornada Perfecta, or last confirmed XI."""
+    """Fetches real predicted lineups from FotMob, FútbolFantasy, Jornada Perfecta, or last confirmed XI."""
 
     def __init__(self, cache: CacheManager | None = None) -> None:
         self.cache = cache or CacheManager()
@@ -329,8 +338,9 @@ class ProbableLineupClient:
             if resp.status_code == 200 and len(resp.text) > 500:
                 self.cache.save_json(cache_key, {"html": resp.text})
                 return resp.text
-        except Exception:
-            pass
+            logger.warning("Probable lineup fetch %s returned HTTP %s (len=%d)", url, resp.status_code, len(resp.text))
+        except Exception as exc:
+            logger.warning("Probable lineup fetch %s failed: %s", url, exc)
         stale = self.cache.load_json(cache_key, allow_stale=True)
         if stale.is_hit and isinstance(stale.data, dict) and isinstance(stale.data.get("html"), str):
             return stale.data["html"]
@@ -392,8 +402,9 @@ class ProbableLineupClient:
             team_name,
             bajas_detectadas,
             manual_exclusions,
-            source_label="FútbolFantasy (probable)",
+            source_label="FútbolFantasy",
             depth_gap_threshold=8.5,
+            respect_curated_xi=True,
         )
 
     def fetch_from_fotmob(
@@ -410,15 +421,17 @@ class ProbableLineupClient:
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         team_html = self._fetch_text_cached(
             "https://www.fotmob.com/teams/8634/overview/barcelona",
-            "fotmob_barca_overview_v2",
+            "fotmob_barca_overview_v3",
             ttl_hours=0.5,
             force_refresh=force_refresh,
         )
         if not team_html:
+            logger.warning("FotMob overview fetch failed for Barcelona")
             return None, None
 
         m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', team_html)
         if not m:
+            logger.warning("FotMob overview missing __NEXT_DATA__ script")
             return None, None
         try:
             data = json.loads(m.group(1))
@@ -432,37 +445,45 @@ class ProbableLineupClient:
             )
             page_url = nxt.get("pageUrl")
             opp_name = str(nxt.get("opponent", {}).get("name", ""))
-        except Exception:
+        except Exception as exc:
+            logger.warning("FotMob overview JSON parse error: %s", exc)
             return None, None
 
         if not page_url:
+            logger.warning("FotMob overview nextMatch has no pageUrl")
             return None, None
 
         # Verify nextMatch corresponds to the requested rival
         rival_toks = _norm_tokens(normalize_team_name(rival_name))
         opp_toks = _norm_tokens(normalize_team_name(opp_name))
         if rival_toks and opp_toks and not (rival_toks & opp_toks):
+            logger.warning("FotMob nextMatch opponent '%s' != requested rival '%s'", opp_name, rival_name)
             return None, None
 
         match_id = str(nxt.get("id", "next"))
         match_html = self._fetch_text_cached(
             f"https://www.fotmob.com{page_url}",
-            f"fotmob_match_v2_{match_id}",
+            f"fotmob_match_v3_{match_id}",
             ttl_hours=0.5,
             force_refresh=force_refresh,
         )
         if not match_html:
+            logger.warning("FotMob match page fetch failed for %s", page_url)
             return None, None
 
         mm = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', match_html)
         if not mm:
+            logger.warning("FotMob match page %s missing __NEXT_DATA__", page_url)
             return None, None
         try:
             md = json.loads(mm.group(1))
             lu = md.get("props", {}).get("pageProps", {}).get("content", {}).get("lineup", {})
+            lineup_type = str(lu.get("lineupType", "predicted")).lower()
+            lineup_state = "confirmada" if lineup_type in ("official", "confirmed") else "probable"
             home_team = lu.get("homeTeam", {}) or {}
             away_team = lu.get("awayTeam", {}) or {}
-        except Exception:
+        except Exception as exc:
+            logger.warning("FotMob match page JSON parse error: %s", exc)
             return None, None
 
         def _parse_fotmob_side(
@@ -474,15 +495,18 @@ class ProbableLineupClient:
         ) -> dict[str, Any] | None:
             starters_raw = team_blk.get("starters", []) or []
             if len(starters_raw) != 11:
+                logger.warning("FotMob %s starters count=%d (!= 11)", t_name, len(starters_raw))
                 return None
             nodes: list[dict[str, Any]] = []
             for s in starters_raw:
                 hl = s.get("horizontalLayout") or {}
                 if "x" not in hl or "y" not in hl:
+                    logger.warning("FotMob %s starter %s missing horizontalLayout", t_name, s.get("name"))
                     return None
                 nodes.append(
                     {
                         "name": str(s.get("name", "")),
+                        "jersey": str(s.get("shirtNumber", "") or ""),
                         "depth": float(hl["x"]) * 100.0,
                         "width": float(hl["y"]),
                     }
@@ -493,8 +517,10 @@ class ProbableLineupClient:
                 t_name,
                 bajas,
                 manual,
-                source_label="FotMob (probable)",
+                source_label="FotMob",
                 depth_gap_threshold=10.0,
+                respect_curated_xi=True,
+                lineup_state=lineup_state,
             )
 
         barca_blk = home_team if barca_es_local else away_team
@@ -560,6 +586,7 @@ class ProbableLineupClient:
             team_name,
             bajas_detectadas,
             manual_exclusions,
-            source_label="Jornada Perfecta (probable)",
+            source_label="Jornada Perfecta",
             depth_gap_threshold=10.0,
+            respect_curated_xi=True,
         )

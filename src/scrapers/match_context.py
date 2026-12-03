@@ -1259,7 +1259,7 @@ class MatchContextClient:
             ttl = _compute_event_ttl_hours(ev_date) if ev_date else (60.0 / 3600.0 if force_refresh else 10.0 / 60.0)
             summary = self._fetch_json_cached(
                 ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
-                f"espn_summary_{competition_slug}_{ev_id}",
+                f"espn_summary_{competition_slug}_{ev_id}_v3",
                 ttl_hours=ttl,
                 force_refresh=force_refresh,
             )
@@ -1415,16 +1415,33 @@ class MatchContextClient:
                 rival_prob: dict[str, Any] | None = None
 
                 if not alineacion_barca:
-                    # Priority 1: FútbolFantasy (LaLiga & Copa del Rey)
+                    # Priority 1: FotMob SSR (LaLiga, UCL, Copa, Supercopa)
+                    fm_b, fm_r = prob_client.fetch_from_fotmob(
+                        rival_canon,
+                        barca_es_local,
+                        barca_squad,
+                        rival_squad,
+                        barca_bajas_auto,
+                        rival_bajas_auto,
+                        _parse_exclusion_list(manual_display),
+                        [],
+                        force_refresh=force_refresh,
+                    )
+                    barca_prob = fm_b
+                    if rival_squad:
+                        rival_prob = fm_r
+
+                    # Priority 2: FútbolFantasy (LaLiga & Copa del Rey)
                     if competition_slug in ("esp.1", "esp.copa_del_rey"):
-                        barca_prob = prob_client.fetch_from_futbolfantasy(
-                            "Barcelona",
-                            barca_squad,
-                            barca_bajas_auto,
-                            _parse_exclusion_list(manual_display),
-                            force_refresh=force_refresh,
-                        )
-                        if rival_squad:
+                        if barca_prob is None:
+                            barca_prob = prob_client.fetch_from_futbolfantasy(
+                                "Barcelona",
+                                barca_squad,
+                                barca_bajas_auto,
+                                _parse_exclusion_list(manual_display),
+                                force_refresh=force_refresh,
+                            )
+                        if rival_prob is None and rival_squad:
                             rival_prob = prob_client.fetch_from_futbolfantasy(
                                 rival_canon,
                                 rival_squad,
@@ -1432,24 +1449,6 @@ class MatchContextClient:
                                 [],
                                 force_refresh=force_refresh,
                             )
-
-                    # Priority 2: FotMob SSR (LaLiga, UCL, Copa, Supercopa)
-                    if barca_prob is None or (rival_squad and rival_prob is None):
-                        fm_b, fm_r = prob_client.fetch_from_fotmob(
-                            rival_canon,
-                            barca_es_local,
-                            barca_squad,
-                            rival_squad,
-                            barca_bajas_auto,
-                            rival_bajas_auto,
-                            _parse_exclusion_list(manual_display),
-                            [],
-                            force_refresh=force_refresh,
-                        )
-                        if barca_prob is None:
-                            barca_prob = fm_b
-                        if rival_prob is None and rival_squad:
-                            rival_prob = fm_r
 
                     # Priority 3: Jornada Perfecta
                     if barca_prob is None and competition_slug == "esp.1":
@@ -1468,6 +1467,14 @@ class MatchContextClient:
                             [],
                             force_refresh=force_refresh,
                         )
+
+                if (
+                    barca_prob is not None
+                    and rival_prob is not None
+                    and barca_prob.get("lineup_state") == "confirmada"
+                    and rival_prob.get("lineup_state") == "confirmada"
+                ):
+                    alineacion_estado = "confirmada"
 
                 if barca_prob is not None:
                     b_st, b_slots, b_fmt = _validate_and_sync_lineup(
@@ -1497,7 +1504,7 @@ class MatchContextClient:
                         competition_slug=competition_slug,
                         force_refresh=force_refresh,
                     )
-                    b_src = "Estimación histórica"
+                    b_src = "Último XI ESPN"
 
                 if rival_prob is not None:
                     r_st, r_slots, r_fmt = _validate_and_sync_lineup(
@@ -1526,7 +1533,7 @@ class MatchContextClient:
                         competition_slug=competition_slug,
                         force_refresh=force_refresh,
                     )
-                    r_src = "Estimación histórica"
+                    r_src = "Último XI ESPN"
                 else:
                     rival_lu = TeamLineupContext(
                         team=rival_canon,
@@ -1537,7 +1544,7 @@ class MatchContextClient:
                         subs=[],
                         bajas_detectadas=rival_bajas_auto,
                     )
-                    r_src = "Estimación histórica"
+                    r_src = "Último XI ESPN"
 
                 alineacion_fuente = b_src if b_src == r_src else f"{b_src} / {r_src}"
 
