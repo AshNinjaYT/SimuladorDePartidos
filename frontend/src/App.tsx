@@ -69,8 +69,8 @@ function Portrait({ player, className = '' }: { player: Player; className?: stri
   return <SafeImage src={player.headshot_url} name={player.nombre} fallback={player.jersey || initials(player.nombre) || '—'} className={`portrait ${className}`} />
 }
 function Status({ state, starter = false, source = null }: { state?: LineupStatus; starter?: boolean; source?: string | null }) {
-  const srcSuffix = !starter && state === 'confirmada' && source ? ` · ${source}` : ''
-  return <span className={`lineup-status ${state || 'unknown'}`}><i />{state === 'confirmada' ? (starter ? 'Titular confirmado' : `Alineación confirmada${srcSuffix}`) : state === 'probable' ? (starter ? 'Titular probable' : 'Alineación probable') : 'Alineación sin confirmar'}</span>
+  const srcSuffix = !starter && source ? ` · ${source}` : ''
+  return <span className={`lineup-status ${state || 'unknown'}`}><i />{state === 'confirmada' ? (starter ? 'Titular confirmado' : `Alineación confirmada${srcSuffix}`) : state === 'probable' ? (starter ? 'Titular probable' : `Alineación probable${srcSuffix}`) : 'Alineación sin confirmar'}</span>
 }
 function Ring({ value }: { value: number | null | undefined }) {
   const color = value == null ? '#262626' : value >= 70 ? '#22C55E' : value >= 45 ? '#F59E0B' : '#EF4444'

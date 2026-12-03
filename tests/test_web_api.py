@@ -471,3 +471,42 @@ def test_simulate_real_json_has_short_name_line_index_slot_ratio() -> None:
             assert isinstance(p.get("line_index"), int)
             assert isinstance(p.get("slot_ratio"), (int, float))
             assert 0.0 <= float(p["slot_ratio"]) <= 1.0
+
+
+def test_probable_lineups_role_aware_and_celta_vigo() -> None:
+    from src.scrapers.probable_lineups import _find_same_role_replacement, _role_bucket
+    from src.scrapers.player_stats import PlayerStats
+
+    def _mk(name: str, pos: str, mins: float) -> PlayerStats:
+        return PlayerStats(
+            name=name, position=pos, team="Barcelona", appearances=10, starts=10,
+            sub_ins=0, minutes=mins, goals=0, assists=0, xg=1.0, xa=1.0, shots=0,
+            shots_on_target=0, fouls_committed=0, yellow_cards=0, red_cards=0,
+            xg_per_90=0.1, xa_per_90=0.1, shots_per_90=0.5, sot_per_90=0.2,
+            fouls_per_90=0.5, yellow_per_90=0.1,
+        )
+
+    squad = [
+        _mk("Center Back Backup", "D", 500),
+        _mk("Pivot Backup", "M", 600),
+        _mk("Striker Backup", "F", 700),
+    ]
+    # Replacing a pivot (LDM) must select a midfielder, not a higher-minute striker or CB
+    rep_dm = _find_same_role_replacement(_role_bucket("LDM", "M"), squad, set(), [], [])
+    assert rep_dm is not None and rep_dm.name == "Pivot Backup"
+    # Replacing a fullback (LB) must select a defender, not a higher-minute midfielder or striker
+    rep_fb = _find_same_role_replacement(_role_bucket("LB", "D"), squad, set(), [], [])
+    assert rep_fb is not None and rep_fb.name == "Center Back Backup"
+
+    r = client.post(
+        "/api/simulate",
+        json={"rival_id": "Celta Vigo", "barca_local": True, "simulaciones": 5_000},
+    )
+    assert r.status_code == 200
+    d = r.json()
+    assert d["alineacion_estado"] == "probable"
+    assert d["alineacion_fuente"]
+    _assert_team_lineup_invariants(d["barca"])
+    _assert_team_lineup_invariants(d["rival"])
+    barca_short_names = [p["short_name"] for p in d["barca"]["titulares"]]
+    assert "García" not in barca_short_names  # Joan García & Eric García must be disambiguated

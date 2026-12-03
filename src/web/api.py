@@ -89,12 +89,17 @@ def _base_short_name(full_name: str) -> str:
     return parts[-1]
 
 
+def _strip_accents_lower(text: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(c)).lower()
+
+
 def format_short_name(full_name: str, team_names: list[str] | None = None) -> str:
     base = _base_short_name(full_name)
     if not team_names:
         return base
-    base_lower = base.lower()
-    collisions = sum(1 for n in team_names if _base_short_name(n).lower() == base_lower)
+    base_lower = _strip_accents_lower(base)
+    collisions = sum(1 for n in team_names if _strip_accents_lower(_base_short_name(n)) == base_lower)
     if collisions > 1:
         parts = " ".join((full_name or "").strip().split()).split()
         if len(parts) >= 2:

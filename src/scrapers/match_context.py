@@ -769,7 +769,7 @@ class MatchContextClient:
         """Build probable XI from the team's last 3-5 real played matches on ESPN."""
         sched = self._fetch_json_cached(
             ESPN_SCHEDULE_URL.format(league_slug=competition_slug, team_id=team_id),
-            f"espn_schedule_played_{competition_slug}_{team_id}",
+            f"espn_schedule_played_{competition_slug}_{team_id}_v2",
             ttl_hours=6.0,
             force_refresh=force_refresh,
         )
@@ -785,6 +785,8 @@ class MatchContextClient:
         start_scores: dict[str, float] = {}
         recent_apps: dict[str, float] = {}
         detected_formation = "4-3-3"
+        last_confirmed_roster: list[dict[str, Any]] = []
+        last_confirmed_formation = "4-3-3"
 
         for idx, ev in enumerate(recent_events):
             ev_id = str(ev.get("id", ""))
@@ -792,7 +794,7 @@ class MatchContextClient:
                 continue
             sm = self._fetch_json_cached(
                 ESPN_SUMMARY_URL.format(league_slug=competition_slug, event_id=ev_id),
-                f"espn_summary_{competition_slug}_{ev_id}",
+                f"espn_summary_{competition_slug}_{ev_id}_v2",
                 ttl_hours=24.0,
                 force_refresh=False,
             )
@@ -802,7 +804,13 @@ class MatchContextClient:
                     continue
                 if idx == 0 and r_blk.get("formation"):
                     detected_formation = str(r_blk.get("formation"))
-                for entry in r_blk.get("roster", []) or []:
+                r_entries = r_blk.get("roster", []) or []
+                if not last_confirmed_roster:
+                    starters_in_blk = [e for e in r_entries if e.get("starter")]
+                    if len(starters_in_blk) == 11:
+                        last_confirmed_roster = starters_in_blk
+                        last_confirmed_formation = str(r_blk.get("formation") or detected_formation)
+                for entry in r_entries:
                     ath = entry.get("athlete", {}) or {}
                     aid = str(ath.get("id", "") or "")
                     dname = str(ath.get("displayName", ""))
@@ -821,6 +829,75 @@ class MatchContextClient:
             for b in bajas_detectadas
             if b.get("estado", "lesionado") in ("lesionado", "sancionado")
         ]
+
+        # Role-aware fallback using the most recent confirmed XI + formation_place slots
+        if last_confirmed_roster and not manual_lineup:
+            from src.scrapers.probable_lineups import _find_same_role_replacement, _role_bucket
+
+            role_starters: list[tuple[PlayerStats, float]] = []
+            role_slots: dict[str, dict[str, Any]] = {}
+            used_role_names: set[str] = set()
+
+            for entry in last_confirmed_roster:
+                ath = entry.get("athlete", {}) or {}
+                aid = str(ath.get("id", "") or "")
+                dname = str(ath.get("displayName", ""))
+                pos_abbr = str(entry.get("position", {}).get("abbreviation", "M"))
+                jersey = str(entry.get("jersey", "") or "")
+                fp_raw = entry.get("formationPlace")
+                fp_int = int(fp_raw) if fp_raw is not None and str(fp_raw).isdigit() else None
+                line_idx, slot_r, tac_role = resolve_tactical_slot(last_confirmed_formation, fp_int, pos_abbr)
+
+                p_obj = _match_player(aid, dname, squad, team_name, pos_abbr=pos_abbr, jersey=jersey)
+                p_norm = _strip_accents(p_obj.name).lower()
+                is_bad = (
+                    p_obj.name in used_role_names
+                    or any(match_player_name_strict(p_obj.name, b_name) for b_name in hard_bajas)
+                    or any(tok in p_norm for tok in excluded_tokens)
+                )
+                if is_bad:
+                    bucket = _role_bucket(tac_role, pos_abbr)
+                    rep = _find_same_role_replacement(
+                        bucket, squad, used_role_names, bajas_detectadas, excluded_tokens
+                    )
+                    if rep is not None:
+                        p_obj = rep
+
+                used_role_names.add(p_obj.name)
+                mins = 90.0 if p_obj.position == "G" else min(88.0, max(68.0, p_obj.minutes / max(1, p_obj.appearances)))
+                role_starters.append((p_obj, mins))
+                role_slots[p_obj.name] = {
+                    "formation_place": fp_int,
+                    "tactical_role": tac_role,
+                    "line_index": line_idx,
+                    "slot_ratio": slot_r,
+                }
+
+            role_starters, role_slots, synced_fmt = _validate_and_sync_lineup(
+                role_starters, role_slots, last_confirmed_formation
+            )
+            subs_avail = sorted(
+                [
+                    p
+                    for p in squad
+                    if p.name not in used_role_names
+                    and p.position != "G"
+                    and not any(match_player_name_strict(p.name, b_name) for b_name in hard_bajas)
+                    and not any(tok in _strip_accents(p.name).lower() for tok in excluded_tokens)
+                ],
+                key=lambda x: (-x.starts, -x.minutes),
+            )[:6]
+            return TeamLineupContext(
+                team=team_name,
+                team_id=team_id,
+                logo_url=logo_url,
+                formation=synced_fmt,
+                starters=role_starters,
+                subs=[(p, 22.0) for p in subs_avail],
+                bajas_detectadas=bajas_detectadas,
+                bajas_manuales=manual_exclusions,
+                tactical_slots=role_slots,
+            )
 
         available: list[PlayerStats] = []
         for p in squad:
@@ -1330,20 +1407,115 @@ class MatchContextClient:
                     r_xi, r_subs, rival_canon, rival_id, rival_logo, rival_squad, rival_bajas_auto, []
                 )
             else:
+                from src.scrapers.probable_lineups import ProbableLineupClient
+
                 alineacion_estado = "probable"
-                alineacion_fuente = "Histórico reciente + Bajas"
-                barca_lu = self._build_probable_lineup(
-                    "Barcelona",
-                    barca_id,
-                    barca_logo,
-                    barca_squad,
-                    barca_bajas_auto,
-                    manual_display,
-                    manual_lineup=alineacion_barca,
-                    competition_slug=competition_slug,
-                    force_refresh=force_refresh,
-                )
-                if rival_id and rival_squad:
+                prob_client = ProbableLineupClient(cache=self.cache)
+                barca_prob: dict[str, Any] | None = None
+                rival_prob: dict[str, Any] | None = None
+
+                if not alineacion_barca:
+                    # Priority 1: FútbolFantasy (LaLiga & Copa del Rey)
+                    if competition_slug in ("esp.1", "esp.copa_del_rey"):
+                        barca_prob = prob_client.fetch_from_futbolfantasy(
+                            "Barcelona",
+                            barca_squad,
+                            barca_bajas_auto,
+                            _parse_exclusion_list(manual_display),
+                            force_refresh=force_refresh,
+                        )
+                        if rival_squad:
+                            rival_prob = prob_client.fetch_from_futbolfantasy(
+                                rival_canon,
+                                rival_squad,
+                                rival_bajas_auto,
+                                [],
+                                force_refresh=force_refresh,
+                            )
+
+                    # Priority 2: FotMob SSR (LaLiga, UCL, Copa, Supercopa)
+                    if barca_prob is None or (rival_squad and rival_prob is None):
+                        fm_b, fm_r = prob_client.fetch_from_fotmob(
+                            rival_canon,
+                            barca_es_local,
+                            barca_squad,
+                            rival_squad,
+                            barca_bajas_auto,
+                            rival_bajas_auto,
+                            _parse_exclusion_list(manual_display),
+                            [],
+                            force_refresh=force_refresh,
+                        )
+                        if barca_prob is None:
+                            barca_prob = fm_b
+                        if rival_prob is None and rival_squad:
+                            rival_prob = fm_r
+
+                    # Priority 3: Jornada Perfecta
+                    if barca_prob is None and competition_slug == "esp.1":
+                        barca_prob = prob_client.fetch_from_jornada_perfecta(
+                            "Barcelona",
+                            barca_squad,
+                            barca_bajas_auto,
+                            _parse_exclusion_list(manual_display),
+                            force_refresh=force_refresh,
+                        )
+                    if rival_prob is None and rival_squad and competition_slug == "esp.1":
+                        rival_prob = prob_client.fetch_from_jornada_perfecta(
+                            rival_canon,
+                            rival_squad,
+                            rival_bajas_auto,
+                            [],
+                            force_refresh=force_refresh,
+                        )
+
+                if barca_prob is not None:
+                    b_st, b_slots, b_fmt = _validate_and_sync_lineup(
+                        barca_prob["starters"], barca_prob["tactical_slots"], barca_prob["formation"]
+                    )
+                    barca_lu = TeamLineupContext(
+                        team="Barcelona",
+                        team_id=barca_id,
+                        logo_url=barca_logo,
+                        formation=b_fmt,
+                        starters=b_st,
+                        subs=barca_prob["subs"],
+                        bajas_detectadas=barca_bajas_auto,
+                        bajas_manuales=manual_display,
+                        tactical_slots=b_slots,
+                    )
+                    b_src = barca_prob["source"]
+                else:
+                    barca_lu = self._build_probable_lineup(
+                        "Barcelona",
+                        barca_id,
+                        barca_logo,
+                        barca_squad,
+                        barca_bajas_auto,
+                        manual_display,
+                        manual_lineup=alineacion_barca,
+                        competition_slug=competition_slug,
+                        force_refresh=force_refresh,
+                    )
+                    b_src = "Estimación histórica"
+
+                if rival_prob is not None:
+                    r_st, r_slots, r_fmt = _validate_and_sync_lineup(
+                        rival_prob["starters"], rival_prob["tactical_slots"], rival_prob["formation"]
+                    )
+                    rival_lu = TeamLineupContext(
+                        team=rival_canon,
+                        team_id=rival_id,
+                        logo_url=rival_logo,
+                        formation=r_fmt,
+                        starters=r_st,
+                        subs=rival_prob["subs"],
+                        bajas_detectadas=rival_bajas_auto,
+                        bajas_manuales=[],
+                        tactical_slots=r_slots,
+                    )
+                    r_src = rival_prob["source"]
+                elif rival_id and rival_squad:
                     rival_lu = self._build_probable_lineup(
                         rival_canon,
                         rival_id,
@@ -1354,6 +1526,7 @@ class MatchContextClient:
                         competition_slug=competition_slug,
                         force_refresh=force_refresh,
                     )
+                    r_src = "Estimación histórica"
                 else:
                     rival_lu = TeamLineupContext(
                         team=rival_canon,
@@ -1364,6 +1537,9 @@ class MatchContextClient:
                         subs=[],
                         bajas_detectadas=rival_bajas_auto,
                     )
+                    r_src = "Estimación histórica"
+
+                alineacion_fuente = b_src if b_src == r_src else f"{b_src} / {r_src}"
 
         comp_name_map = {
             "esp.1": "LaLiga",
