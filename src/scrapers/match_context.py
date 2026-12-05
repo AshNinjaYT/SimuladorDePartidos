@@ -195,8 +195,8 @@ FORMATION_PLACE_MAP: dict[str, dict[int, tuple[int, float, str]]] = {
         6: (1, 0.82, "RCB"),
         3: (2, 0.08, "LM"),
         8: (2, 0.36, "LCM"),
-        2: (2, 0.64, "RCM"),
-        7: (2, 0.92, "RM"),
+        7: (2, 0.64, "RCM"),
+        2: (2, 0.92, "RM"),
         11: (3, 0.14, "LW"),
         9: (3, 0.50, "ST"),
         10: (3, 0.86, "RW"),
@@ -1414,6 +1414,158 @@ class MatchContextClient:
             tactical_slots=tactical_slots,
         )
 
+    def _fetch_fotmob_confirmed_layout(
+        self,
+        rival_canon: str,
+        ev_date: str | None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any] | None:
+        """Fetch FotMob match-page __NEXT_DATA__ confirmed lineup coordinates."""
+        import json
+
+        rival_tok = _strip_accents(rival_canon).lower()
+        cache_key = f"fm_confirmed_layout_{re.sub(r'[^a-z0-9]+', '_', rival_tok)}_{(ev_date or '')[:10]}"
+        ttl = _compute_event_ttl_hours(ev_date)
+        if not force_refresh:
+            cached = self.cache.load_json(cache_key, ttl_hours=ttl, allow_stale=False)
+            if cached.is_hit and isinstance(cached.data, dict):
+                return cached.data if cached.data.get("homeTeam") else None
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, headers=headers) as client:
+                r1 = client.get("https://www.fotmob.com/teams/8634/overview/barcelona")
+                if r1.status_code != 200:
+                    return None
+                m1 = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r1.text, re.DOTALL)
+                if not m1:
+                    return None
+                pp1 = json.loads(m1.group(1)).get("props", {}).get("pageProps", {})
+                fb = pp1.get("fallback", {}).get("team-8634", {})
+                fixtures = fb.get("fixtures", {}).get("allFixtures", {}).get("fixtures", []) or []
+                ov = fb.get("overview", {}) or {}
+                candidates: list[dict[str, Any]] = []
+                for cand in (ov.get("nextMatch"), ov.get("lastMatch")):
+                    if isinstance(cand, dict) and cand.get("pageUrl"):
+                        candidates.append(cand)
+                candidates.extend(reversed(fixtures))
+
+                rival_words = [w for w in rival_tok.split() if len(w) > 2]
+                page_url = None
+                for fx in candidates:
+                    pu = str(fx.get("pageUrl") or "")
+                    if not pu:
+                        continue
+                    fx_blob = _strip_accents(
+                        f"{pu} {(fx.get('home') or {}).get('name', '')} {(fx.get('away') or {}).get('name', '')}"
+                    ).lower()
+                    if rival_tok in fx_blob or (rival_words and all(w in fx_blob for w in rival_words)):
+                        page_url = pu
+                        break
+                if not page_url:
+                    return None
+
+                full_url = page_url if page_url.startswith("http") else f"https://www.fotmob.com{page_url}"
+                r2 = client.get(full_url)
+                if r2.status_code != 200:
+                    return None
+                m2 = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r2.text, re.DOTALL)
+                if not m2:
+                    return None
+                lineup = (
+                    json.loads(m2.group(1))
+                    .get("props", {})
+                    .get("pageProps", {})
+                    .get("content", {})
+                    .get("lineup", {})
+                )
+                if not isinstance(lineup, dict) or not lineup.get("homeTeam") or not lineup.get("awayTeam"):
+                    return None
+                self.cache.save_json(cache_key, lineup)
+                return lineup
+        except Exception as exc:
+            logger.debug("FotMob confirmed layout fetch failed: %s", exc)
+            return None
+
+    def _apply_fotmob_confirmed_tactical_layout(
+        self,
+        barca_lu: TeamLineupContext,
+        rival_lu: TeamLineupContext,
+        rival_canon: str,
+        barca_es_local: bool,
+        ev_date: str | None,
+        force_refresh: bool = False,
+    ) -> bool:
+        """Overlay FotMob exact formation and verticalLayout (x, y) onto confirmed lineups."""
+        fm_lineup = self._fetch_fotmob_confirmed_layout(
+            rival_canon, ev_date, force_refresh=force_refresh
+        )
+        if not fm_lineup:
+            return False
+
+        fm_barca = fm_lineup.get("homeTeam" if barca_es_local else "awayTeam") or {}
+        fm_rival = fm_lineup.get("awayTeam" if barca_es_local else "homeTeam") or {}
+
+        applied_any = False
+        for lu, fm_team in ((barca_lu, fm_barca), (rival_lu, fm_rival)):
+            fm_starters = fm_team.get("starters") or []
+            fm_fmt = str(fm_team.get("formation") or "").strip()
+            if len(fm_starters) != 11 or not fm_fmt:
+                continue
+            ys = sorted({round(float((p.get("verticalLayout") or {}).get("y", 0.5)), 2) for p in fm_starters})
+            if len(ys) < 2:
+                continue
+
+            matched_slots: dict[str, dict[str, Any]] = {}
+            used_fm: set[int] = set()
+            for sp in lu.starters:
+                sp_obj = sp[0] if isinstance(sp, tuple) else sp
+                best_idx = None
+                for idx, fp in enumerate(fm_starters):
+                    if idx in used_fm:
+                        continue
+                    fname = str(fp.get("name") or "")
+                    if match_player_name_strict(sp_obj.name, fname):
+                        best_idx = idx
+                        break
+                if best_idx is None:
+                    sp_last = _strip_accents(sp_obj.name).lower().split()[-1]
+                    for idx, fp in enumerate(fm_starters):
+                        if idx in used_fm:
+                            continue
+                        f_low = _strip_accents(str(fp.get("name") or "")).lower()
+                        if sp_last and len(sp_last) >= 3 and sp_last in f_low.split():
+                            best_idx = idx
+                            break
+                if best_idx is None:
+                    continue
+                used_fm.add(best_idx)
+                vl = fm_starters[best_idx].get("verticalLayout") or {}
+                y_val = round(float(vl.get("y", 0.5)), 2)
+                x_val = float(vl.get("x", 0.5))
+                line_idx = min(range(len(ys)), key=lambda i: abs(ys[i] - y_val))
+                slot_ratio = round(max(0.05, min(0.95, 1.0 - x_val)), 3)
+                prev = lu.tactical_slots.get(sp_obj.name, {})
+                matched_slots[sp_obj.name] = {
+                    "formation_place": prev.get("formation_place"),
+                    "tactical_role": prev.get("tactical_role") or sp_obj.position,
+                    "line_index": line_idx,
+                    "slot_ratio": slot_ratio,
+                }
+
+            if len(matched_slots) >= 9:
+                for sp in lu.starters:
+                    sp_obj = sp[0] if isinstance(sp, tuple) else sp
+                    if sp_obj.name in matched_slots:
+                        lu.tactical_slots[sp_obj.name] = matched_slots[sp_obj.name]
+                lu.formation = fm_fmt
+                applied_any = True
+
+        return applied_any
+
     def fetch_match_context(
         self,
         rival: str,
@@ -1582,6 +1734,15 @@ class MatchContextClient:
                 rival_bajas_auto,
                 [],
             )
+            if self._apply_fotmob_confirmed_tactical_layout(
+                barca_lu,
+                rival_lu,
+                rival_canon=rival_canon,
+                barca_es_local=barca_es_local,
+                ev_date=ev_date,
+                force_refresh=force_refresh,
+            ):
+                alineacion_fuente = "ESPN + FotMob"
         else:
             # Fallback Source 2: FutbolFantasy confirmed official lineups
             ff_conf = None
