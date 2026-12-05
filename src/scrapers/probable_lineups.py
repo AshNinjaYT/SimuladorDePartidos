@@ -435,32 +435,39 @@ class ProbableLineupClient:
             return None, None
         try:
             data = json.loads(m.group(1))
-            nxt = (
+            ov = (
                 data.get("props", {})
                 .get("pageProps", {})
                 .get("fallback", {})
                 .get("team-8634", {})
                 .get("overview", {})
-                .get("nextMatch", {})
             )
-            page_url = nxt.get("pageUrl")
-            opp_name = str(nxt.get("opponent", {}).get("name", ""))
+            candidates: list[dict[str, Any]] = []
+            for key in ("nextMatch", "lastMatch"):
+                if isinstance(ov.get(key), dict) and ov[key].get("pageUrl"):
+                    candidates.append(ov[key])
+            for fx in reversed(ov.get("overviewFixtures", []) or []):
+                if isinstance(fx, dict) and fx.get("pageUrl"):
+                    candidates.append(fx)
+
+            rival_toks = _norm_tokens(normalize_team_name(rival_name))
+            chosen: dict[str, Any] | None = None
+            for cand in candidates:
+                opp_name = str(cand.get("opponent", {}).get("name", ""))
+                opp_toks = _norm_tokens(normalize_team_name(opp_name))
+                if rival_toks and opp_toks and (rival_toks & opp_toks):
+                    chosen = cand
+                    break
+
+            page_url = chosen.get("pageUrl") if chosen else None
+            match_id = str(chosen.get("id", "next")) if chosen else "next"
         except Exception as exc:
             logger.warning("FotMob overview JSON parse error: %s", exc)
             return None, None
 
         if not page_url:
-            logger.warning("FotMob overview nextMatch has no pageUrl")
+            logger.warning("FotMob overview could not locate match pageUrl for '%s'", rival_name)
             return None, None
-
-        # Verify nextMatch corresponds to the requested rival
-        rival_toks = _norm_tokens(normalize_team_name(rival_name))
-        opp_toks = _norm_tokens(normalize_team_name(opp_name))
-        if rival_toks and opp_toks and not (rival_toks & opp_toks):
-            logger.warning("FotMob nextMatch opponent '%s' != requested rival '%s'", opp_name, rival_name)
-            return None, None
-
-        match_id = str(nxt.get("id", "next"))
         match_html = self._fetch_text_cached(
             f"https://www.fotmob.com{page_url}",
             f"fotmob_match_v3_{match_id}",

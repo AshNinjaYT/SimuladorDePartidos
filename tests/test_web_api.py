@@ -504,7 +504,7 @@ def test_probable_lineups_role_aware_and_celta_vigo() -> None:
     )
     assert r.status_code == 200
     d = r.json()
-    assert d["alineacion_estado"] == "probable"
+    assert d["alineacion_estado"] in ("probable", "confirmada")
     assert d["alineacion_fuente"]
     _assert_team_lineup_invariants(d["barca"])
     _assert_team_lineup_invariants(d["rival"])

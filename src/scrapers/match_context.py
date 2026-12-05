@@ -92,10 +92,10 @@ FORMATION_PLACE_MAP: dict[str, dict[int, tuple[int, float, str]]] = {
         2: (1, 0.92, "RB"),
         8: (2, 0.20, "LCM"),
         4: (2, 0.50, "CDM"),
-        10: (2, 0.80, "RCM"),
+        7: (2, 0.80, "RCM"),
         11: (3, 0.14, "LW"),
         9: (3, 0.50, "ST"),
-        7: (3, 0.86, "RW"),
+        10: (3, 0.86, "RW"),
     },
     "4-4-2": {
         1: (0, 0.50, "GK"),
@@ -188,6 +188,19 @@ FORMATION_PLACE_MAP: dict[str, dict[int, tuple[int, float, str]]] = {
         11: (4, 0.32, "LST"),
         9: (4, 0.68, "RST"),
     },
+    "3-4-3": {
+        1: (0, 0.50, "GK"),
+        4: (1, 0.18, "LCB"),
+        5: (1, 0.50, "CB"),
+        6: (1, 0.82, "RCB"),
+        3: (2, 0.08, "LM"),
+        8: (2, 0.36, "LCM"),
+        2: (2, 0.64, "RCM"),
+        7: (2, 0.92, "RM"),
+        11: (3, 0.14, "LW"),
+        9: (3, 0.50, "ST"),
+        10: (3, 0.86, "RW"),
+    },
 }
 
 
@@ -198,17 +211,25 @@ def resolve_tactical_slot(
 ) -> tuple[int, float, str]:
     """Map (formation, formation_place, pos_abbr) -> (line_index, slot_ratio, tactical_role)."""
     fmt_clean = (formation or "").strip()
+    p_u = (pos_abbr or "").upper()
     if formation_place is not None and fmt_clean in FORMATION_PLACE_MAP:
         fmap = FORMATION_PLACE_MAP[fmt_clean]
         if formation_place in fmap:
             line_idx, slot_r, role = fmap[formation_place]
-            # Refine Left/Right if ESPN position.abbreviation explicitly indicates side
-            p_u = (pos_abbr or "").upper()
-            if p_u in ("LB", "LM", "LW", "CD-L", "CM-L", "AM-L", "CF-L") and slot_r > 0.5:
-                slot_r = round(1.0 - slot_r, 2)
-            elif p_u in ("RB", "RM", "RW", "CD-R", "CM-R", "AM-R", "CF-R") and slot_r < 0.5:
-                slot_r = round(1.0 - slot_r, 2)
-            return line_idx, slot_r, role
+            # Guard against ESPN generic pos mismatches (e.g. M placed at F or F placed at M in 4-3-3/4-4-2)
+            max_line = max(v[0] for v in fmap.values())
+            pos_mismatch = (
+                (p_u == "F" and line_idx < max_line and max_line <= 3)
+                or (p_u == "M" and line_idx == max_line and max_line <= 3)
+                or (p_u == "D" and line_idx != 1)
+                or (p_u.startswith("G") and line_idx != 0)
+            )
+            if not pos_mismatch:
+                if p_u in ("LB", "LM", "LW", "CD-L", "CM-L", "AM-L", "CF-L") and slot_r > 0.5:
+                    slot_r = round(1.0 - slot_r, 2)
+                elif p_u in ("RB", "RM", "RW", "CD-R", "CM-R", "AM-R", "CF-R") and slot_r < 0.5:
+                    slot_r = round(1.0 - slot_r, 2)
+                return line_idx, slot_r, role
 
     p_u = (pos_abbr or "M").upper()
     if p_u.startswith("G"):
