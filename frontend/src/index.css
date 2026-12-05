@@ -252,3 +252,38 @@ select { width: 100%; height: 38px; padding: 0 25px 0 10px; background: #202020;
 .avail-toggle.injured { background: rgba(239, 68, 68, 0.15); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.38); }
 .avail-toggle.injured i { background: #EF4444; }
 .avail-toggle.injured:hover { background: rgba(239, 68, 68, 0.25); }
+
+/* Mobile & Tablet Responsive Polish */
+html, body { overflow-x: hidden; max-width: 100%; }
+.ref-chip-btn { max-width: 100%; text-align: left; }
+
+@media (max-width: 640px) {
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 0 18px; -webkit-overflow-scrolling: touch; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .ref-chip-btn { white-space: normal; line-height: 1.35; padding: 6px 9px; }
+  .pitch-toolbar { margin: 0 2px 14px; gap: 8px; }
+  .pitch-filters button { padding: 6px 10px; font-size: 10px; }
+  .refresh-lineup-btn { padding: 6px 10px; font-size: 10px; }
+  .substitute { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 0; }
+  .substitute-main { width: 100%; }
+  .substitute-actions { justify-content: flex-end; }
+  .sub-action-btn { padding: 5px 9px; font-size: 9px; }
+  .player-actions { width: 100%; margin-left: 0; justify-content: flex-start; margin-top: 4px; }
+  .swap-button, .avail-toggle { padding: 6px 10px; font-size: 10px; }
+  .baja-row { align-items: flex-start; }
+  .baja-player strong { font-size: 11px; }
+  .control-actions .button { min-height: 38px; }
+}
+
+@media (max-width: 520px) {
+  .pitch { height: 780px; min-height: 780px; }
+  .pitch.single-team { height: 480px; min-height: 480px; }
+  .player-node { width: 72px; }
+  .player-avatar { width: 32px; height: 32px; }
+  .jersey-badge { min-width: 13px; height: 13px; font-size: 6.5px; bottom: -2px; left: -5px; }
+  .goal-badge { font-size: 6.5px; top: -3px; right: -9px; padding: 1px 3px; }
+  .player-name { font-size: 9.5px; max-width: 72px; }
+  .player-target { font-size: 8px; }
+  .score-main { gap: 8px; }
+  .score > strong { font-size: 28px; gap: 10px; }
+}
