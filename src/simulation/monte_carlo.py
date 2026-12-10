@@ -15,23 +15,32 @@ from src.models.team_strength import MatchExpectations, dixon_coles_tau
 logger = logging.getLogger(__name__)
 
 
+_CACHED_BACKEND: tuple[str, bool] | None = None
+
+
 def detect_compute_backend() -> tuple[str, bool]:
-    """Return (display_label, gpu_available) without requiring torch/cupy."""
+    """Return (display_label, gpu_available) cached per process without requiring torch/cupy."""
+    global _CACHED_BACKEND
+    if _CACHED_BACKEND is not None:
+        return _CACHED_BACKEND
     try:
         import torch  # type: ignore[import-not-found]
 
         if torch.cuda.is_available():
-            return "GPU (CUDA)", True
+            _CACHED_BACKEND = ("GPU (CUDA)", True)
+            return _CACHED_BACKEND
     except Exception:
         pass
     try:
         import cupy as cp  # type: ignore[import-not-found]
 
         if cp.cuda.runtime.getDeviceCount() > 0:
-            return "GPU (CuPy)", True
+            _CACHED_BACKEND = ("GPU (CuPy)", True)
+            return _CACHED_BACKEND
     except Exception:
         pass
-    return "CPU (NumPy)", False
+    _CACHED_BACKEND = ("CPU (NumPy)", False)
+    return _CACHED_BACKEND
 
 
 @dataclass
@@ -153,7 +162,7 @@ def simulate_match_vectorized(
 ) -> MatchSimulationResult:
     """Run a fully vectorized Monte Carlo simulation of a football match."""
     t0 = time.perf_counter()
-    if use_gpu:
+    if use_gpu and detect_compute_backend()[1]:
         gpu_out = _simulate_torch_cuda(expectations, dispersions, n_simulations, seed)
         if gpu_out is not None:
             (

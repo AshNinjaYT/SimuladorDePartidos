@@ -150,6 +150,24 @@ def _gauge_metric(
     return _metric(titulo, p, media=media)
 
 
+def _central_foul_metrics(fouls_outcomes: list[Any], rival_name: str) -> list[dict[str, Any]]:
+    """Extract the central over/under foul line per team and total for Tiros y Tarjetas."""
+    groups = [
+        ("Faltas Totales Over ", lambda line: f"+{line} Faltas Totales"),
+        ("Barcelona Faltas Over ", lambda line: f"Barça +{line} Faltas"),
+        (f"{rival_name} Faltas Over ", lambda line: f"{rival_name} +{line} Faltas"),
+    ]
+    out: list[dict[str, Any]] = []
+    for prefix, fmt_title in groups:
+        matches = [m for m in fouls_outcomes if str(getattr(m, "market", "")).startswith(prefix)]
+        if not matches:
+            continue
+        mid = matches[len(matches) // 2]
+        line_str = str(mid.market)[len(prefix):]
+        out.append(_metric(fmt_title(line_str), mid.probability, mid.fair_odds, mid.expected_mean))
+    return out
+
+
 def _player_contract_payload(
     row: Any,
     line_state: str | None,
@@ -788,6 +806,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             _gauge_metric("Tarjetas Totales Over 5.5", "+5.5 Tarjetas Totales", flat, tot_cards),
             _gauge_metric("Barcelona Tarjetas Over 1.5", "Barça +1.5 Tarjetas", flat, barca_cards),
             _gauge_metric(f"{rival_name} Tarjetas Over 2.5", f"{rival_name} +2.5 Tarjetas", flat, rival_cards),
+            *_central_foul_metrics(resultados.get("fouls", []), rival_name),
         ],
         "Marcadores Exactos": [
             _metric(f"Marcador {m.market}", m.probability, m.fair_odds)

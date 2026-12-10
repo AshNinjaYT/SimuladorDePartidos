@@ -295,3 +295,44 @@ def test_xi_strength_impact_and_positional_priors() -> None:
 
     label, _ = detect_compute_backend()
     assert label in ("CPU (NumPy)", "GPU (CUDA)", "GPU (CuPy)")
+
+
+def test_assists_conditioned_on_team_goals_and_352_xi_baseline() -> None:
+    df = _synthetic_league_df()
+    exp = estimate_match_expectations(df, home_team="Barcelona", away_team="Real Madrid")
+    disp = estimate_league_dispersions(df)
+    sim = simulate_match_vectorized(exp, disp, barca_is_home=True, n_simulations=15_000, seed=7, use_gpu=False)
+
+    squad = _synthetic_players("Barcelona")
+    starters, subs, _ = select_probable_lineup(squad)
+    p_sim = simulate_team_players_vectorized(
+        team_name="Barcelona",
+        team_goals_sim=sim.goals_ft_home,
+        starters_with_mins=starters,
+        subs_with_mins=subs,
+        team_sot_sim=sim.sot_home,
+        team_shots_sim=sim.shots_home,
+        seed=7,
+    )
+    zero_goal_mask = sim.goals_ft_home == 0
+    for p in p_sim.players:
+        assert np.all(p.assists[zero_goal_mask] == 0)
+        assert np.all(p.goals + p.assists <= sim.goals_ft_home)
+
+    # 3-5-2 standard XI (1G, 3D, 5M, 2F by minutes) must yield ~0% baseline bias
+    from src.models.team_strength import compute_xi_impact
+
+    def _top(pos: str, n: int) -> list[PlayerStats]:
+        return sorted([p for p in squad if p.position == pos], key=lambda x: -x.minutes)[:n]
+
+    xi_352_players = _top("G", 1) + _top("D", 3) + _top("M", 5) + _top("F", 2)
+    assert len(xi_352_players) == 11
+    slots_352 = {p.name: {"tactical_role": p.position} for p in xi_352_players}
+    xi_imp = compute_xi_impact(
+        [(p, 90.0 if p.position == "G" else 85.0) for p in xi_352_players],
+        squad,
+        tactical_slots=slots_352,
+    )
+    assert abs(xi_imp.attack_pct) <= 1.0
+    assert abs(xi_imp.shots_pct) <= 1.0
+    assert abs(xi_imp.defense_pct) <= 1.0

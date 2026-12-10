@@ -174,6 +174,15 @@ def simulate_team_players_vectorized(
         shot_pvals = _normalized_pvals(shot_weights, is_gk, residual_share=0.05)
         shots_draws = rng.multinomial(rem_shots, shot_pvals)
 
+    # 3b. Multinomial Assists conditioned on assisted team goals (~72% of team goals have an assist)
+    assisted_goals = rng.binomial(team_goals_sim, 0.72)
+    assist_weights = np.array(
+        [r[1] * mf for r, mf in zip(eff_rates, min_fracs)],
+        dtype=float,
+    )
+    assist_pvals = _normalized_pvals(assist_weights, is_gk, residual_share=0.06)
+    assist_draws = rng.multinomial(assisted_goals, assist_pvals)
+
     # 4. Assemble per-player arrays
     results: list[PlayerSimResult] = []
     for idx, (p, min_esp, is_starter) in enumerate(roster):
@@ -194,9 +203,8 @@ def simulate_team_players_vectorized(
             p_shots = np.maximum(rng.poisson(lam_shots, size=n_sim), p_sot)
 
         lam_cards = max(0.0, r_yc * min_frac * referee_factor)
-        lam_assists = max(0.0, r_xa * min_frac)
         p_cards = rng.poisson(lam_cards, size=n_sim)
-        p_assists = rng.poisson(lam_assists, size=n_sim)
+        p_assists = np.minimum(assist_draws[:, idx], np.maximum(0, team_goals_sim - p_goals))
 
         results.append(
             PlayerSimResult(

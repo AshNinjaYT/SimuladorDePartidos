@@ -376,8 +376,7 @@ def compute_xi_impact(
         for p in players_list:
             mins = max(0.0, float(getattr(p, "minutes", 0.0)))
             rel = min(1.0, max(0.28, (mins / (max_mins * 0.45)) ** 0.5))
-            role = str((slots.get(p.name) or {}).get("tactical_role", ""))
-            xg_90, xa_90, shots_90, sot_90, yc_90 = effective_player_rates(p, role)
+            xg_90, xa_90, shots_90, sot_90, yc_90 = effective_player_rates(p, "")
             pos = str(getattr(p, "position", "M")).upper()
             if pos != "G":
                 off_total += (xg_90 * 2.2 + xa_90 * 1.1 + sot_90 * 0.45 + shots_90 * 0.12) * (0.45 + 0.55 * rel)
@@ -386,19 +385,28 @@ def compute_xi_impact(
                 def_w = 1.35
             elif pos == "D":
                 def_w = 1.15
-            elif role in ("LDM", "RDM", "CDM", "LCM", "RCM"):
-                def_w = 0.95
+            elif pos == "M":
+                def_w = 0.80
             else:
                 def_w = 0.40
             def_total += def_w * (0.35 + 0.65 * rel)
             card_total += yc_90
         return max(0.25, off_total), max(0.5, sh_total), max(1.0, def_total), max(0.3, card_total)
 
-    # Standard season XI: top 1 G, 4 D, 3 M, 3 F by season minutes
+    # Standard season XI: match active tactical position counts (fallback 1G, 4D, 3M, 3F)
+    active_players = [p for p, _ in starters_with_mins[:11]]
+    pos_counts: dict[str, int] = {"G": 0, "D": 0, "M": 0, "F": 0}
+    for p in active_players:
+        pk = str(getattr(p, "position", "M")).upper()
+        pos_counts[pk if pk in pos_counts else "M"] += 1
+    if sum(pos_counts.values()) != 11:
+        pos_counts = {"G": 1, "D": 4, "M": 3, "F": 3}
+
     by_mins = sorted(full_squad, key=lambda x: (-float(getattr(x, "minutes", 0.0)), -int(getattr(x, "starts", 0))))
     std_xi: list[Any] = []
     used_std: set[str] = set()
-    for pos_code, need in (("G", 1), ("D", 4), ("M", 3), ("F", 3)):
+    for pos_code in ("G", "D", "M", "F"):
+        need = pos_counts[pos_code]
         cnt = 0
         for p in by_mins:
             if cnt >= need:
@@ -413,8 +421,6 @@ def compute_xi_impact(
         if p.name not in used_std:
             std_xi.append(p)
             used_std.add(p.name)
-
-    active_players = [p for p, _ in starters_with_mins[:11]]
     act_off, act_sh, act_def, act_cd = _score_xi(active_players)
     base_off, base_sh, base_def, base_cd = _score_xi(std_xi[:11])
 
