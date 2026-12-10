@@ -83,6 +83,8 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
     required_markets = {
         "+0.5 Gol",
         "+1.5 Goles",
+        "+0.5 Asistencia",
+        "Gol o Asistencia",
         "+0.5 Tiros Puerta",
         "+1.5 Tiros Puerta",
         "+1.5 Tiros",

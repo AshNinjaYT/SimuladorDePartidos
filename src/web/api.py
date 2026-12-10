@@ -166,6 +166,8 @@ def _player_contract_payload(
     mercados = {
         "+0.5 Gol": _metric("+0.5 Gol", row.anytime_scorer_prob, row.anytime_scorer_odds, row.xg_sim_mean),
         "+1.5 Goles": _metric("+1.5 Goles", row.brace_prob, row.brace_odds),
+        "+0.5 Asistencia": _metric("+0.5 Asistencia", row.assist_over_0_5_prob, row.assist_over_0_5_odds),
+        "Gol o Asistencia": _metric("Gol o Asistencia", row.goal_or_assist_prob, row.goal_or_assist_odds),
         "+0.5 Tiros Puerta": _metric("+0.5 Tiros Puerta", row.sot_over_0_5_prob, row.sot_over_0_5_odds),
         "+1.5 Tiros Puerta": _metric("+1.5 Tiros Puerta", row.sot_over_1_5_prob, row.sot_over_1_5_odds),
         "+1.5 Tiros": _metric("+1.5 Tiros", row.shots_over_1_5_prob),
