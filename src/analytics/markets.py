@@ -300,6 +300,37 @@ def compute_all_markets(
         else []
     )
 
+    def _build_gk_markets(
+        opp_goals: np.ndarray,
+        opp_sot: np.ndarray,
+        players_sim: TeamPlayersSimResult | None,
+    ) -> dict[str, dict[str, float | None]]:
+        saves = np.maximum(0, opp_sot - opp_goals)
+        saves_mean = float(np.mean(saves))
+        opp_g_mean = float(np.mean(opp_goals))
+        p_cs = _prob(opp_goals == 0)
+        p_s15 = _prob(saves > 1.5)
+        p_s25 = _prob(saves > 2.5)
+        p_s35 = _prob(saves > 3.5)
+        p_s45 = _prob(saves > 4.5)
+        gk_sim = next((p for p in (players_sim.players if players_sim else []) if p.position == "G"), None)
+        p_card = float(np.mean(gk_sim.cards >= 1)) if gk_sim is not None else 0.04
+        return {
+            "Portería a cero": {"prob": p_cs, "odds": _fair_odds(p_cs), "mean": opp_g_mean},
+            "+1.5 Paradas": {"prob": p_s15, "odds": _fair_odds(p_s15), "mean": saves_mean},
+            "+2.5 Paradas": {"prob": p_s25, "odds": _fair_odds(p_s25), "mean": saves_mean},
+            "+3.5 Paradas": {"prob": p_s35, "odds": _fair_odds(p_s35), "mean": saves_mean},
+            "+4.5 Paradas": {"prob": p_s45, "odds": _fair_odds(p_s45), "mean": saves_mean},
+            "+0.5 Tarjeta": {"prob": p_card, "odds": _fair_odds(p_card), "mean": None},
+        }
+
+    barca_sot = sim.sot_home if sim.barca_is_home else sim.sot_away
+    rival_sot = sim.sot_away if sim.barca_is_home else sim.sot_home
+    gk_markets = {
+        "barca": _build_gk_markets(rival_g, rival_sot, barca_players_sim),
+        "rival": _build_gk_markets(barca_g, barca_sot, rival_players_sim),
+    }
+
     # Flat lookup dictionary for EV calculator
     flat_probs: dict[str, float] = {}
     for group in (
@@ -368,6 +399,7 @@ def compute_all_markets(
         "fouls": fouls_markets,
         "barca_players": barca_player_rows,
         "rival_players": rival_player_rows,
+        "gk_markets": gk_markets,
         "flat_probs": flat_probs,
         "distributions": {
             "score_matrix_0_4": score_matrix.tolist(),

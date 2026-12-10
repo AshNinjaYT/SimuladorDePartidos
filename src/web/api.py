@@ -195,12 +195,31 @@ def _gk_contract_payload(
     resolved_headshots: dict[str, str | None] | None = None,
     tactical_slot: dict[str, Any] | None = None,
     short_name: str | None = None,
+    gk_markets: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pid = str(entry.get("athlete_id") or entry["name"])
     raw_hs = entry.get("headshot_url") or None
     hs = resolved_headshots.get(entry["name"], raw_hs) if resolved_headshots is not None else raw_hs
     slot = tactical_slot or entry or {}
     sn = short_name or _short_name(entry["name"])
+    gm = gk_markets or {}
+    gk_keys = (
+        "Portería a cero",
+        "+1.5 Paradas",
+        "+2.5 Paradas",
+        "+3.5 Paradas",
+        "+4.5 Paradas",
+        "+0.5 Tarjeta",
+    )
+    mercados = {
+        k: _metric(
+            k,
+            float(gm[k]["prob"]) if k in gm else (0.04 if k == "+0.5 Tarjeta" else 0.0),
+            gm[k].get("odds") if k in gm else None,
+            gm[k].get("mean") if k in gm else None,
+        )
+        for k in gk_keys
+    }
     return {
         "id": pid,
         "nombre": entry["name"],
@@ -215,14 +234,7 @@ def _gk_contract_payload(
         "headshot_url": hs,
         "minutos": round(float(entry.get("minutes", 90.0)), 0),
         "alineacion_estado": line_state,
-        "mercados": {
-            "+0.5 Gol": _metric("+0.5 Gol", 0.0),
-            "+1.5 Goles": _metric("+1.5 Goles", 0.0),
-            "+0.5 Tiros Puerta": _metric("+0.5 Tiros Puerta", 0.0),
-            "+1.5 Tiros Puerta": _metric("+1.5 Tiros Puerta", 0.0),
-            "+1.5 Tiros": _metric("+1.5 Tiros", 0.0),
-            "+0.5 Tarjeta": _metric("+0.5 Tarjeta", 0.04),
-        },
+        "mercados": mercados,
     }
 
 
@@ -557,6 +569,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     barca_headshots = resolver.resolve_player_headshots(barca_raw, team_name="Barcelona")
     rival_headshots = resolver.resolve_player_headshots(rival_raw, team_name=rival_name)
 
+    gk_markets_all = resultados.get("gk_markets", {}) or {}
     barca_logo = resolver.resolve_team_logo("Barcelona", mi.get("barca_logo")) or ""
     rival_logo = resolver.resolve_team_logo(rival_name, mi.get("rival_logo")) or ""
 
@@ -583,6 +596,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             barca_headshots,
             tactical_slot=s,
             short_name=format_short_name(s["name"], barca_all_names),
+            gk_markets=gk_markets_all.get("barca"),
         )
         for s in lu.get("starters", [])
     ])
@@ -631,6 +645,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             rival_headshots,
             tactical_slot=s,
             short_name=format_short_name(s["name"], rival_all_names),
+            gk_markets=gk_markets_all.get("rival"),
         )
         for s in lu.get("rival_starters", [])
     ])

@@ -31,6 +31,7 @@ const fmt = (v: number | null | undefined, digits = 1) => v == null ? '—' : v.
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 3).toUpperCase()
 const playerKey = (team: Team, player: Player) => `${team.id}:${player.id}`
 const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Tiros Puerta', '+1.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta']
+const gkMarkets = ['Portería a cero', '+1.5 Paradas', '+2.5 Paradas', '+3.5 Paradas', '+4.5 Paradas', '+0.5 Tarjeta']
 const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
 type Member = { team: Team; player: Player; starter: boolean }
 
@@ -627,9 +628,12 @@ export default function App() {
               const both = pitchFilter === 'Ambos XI'
               const isAway = both && teamIndex === 1
               return <div key={team.id}>{positions(team, isAway, both).map(({ player, x, y }) => {
-                const goal = player.mercados[markets[0]]?.probabilidad
+                const isGk = player.posicion === 'GK'
+                const goal = isGk ? player.mercados[gkMarkets[0]]?.probabilidad : player.mercados[markets[0]]?.probabilidad
+                const subProb = isGk ? player.mercados[gkMarkets[1]]?.probabilidad : player.mercados[markets[2]]?.probabilidad
+                const subTag = isGk ? 'Par' : 'TaP'
                 const key = playerKey(team, player)
-                return <button key={key} className={`player-node ${selected === key ? 'selected' : ''} ${manual.some(m => playerKey(m.team, m.player) === key) ? 'excluded' : ''}`} style={{ left: `${x.toFixed(2)}%`, top: `${y.toFixed(2)}%` }} onClick={() => setSelected(key)} aria-label={`Ver ${player.nombre}, ${team.nombre}`} aria-pressed={selected === key}><span className="player-avatar"><Portrait player={player} />{player.jersey && <span className="jersey-badge">{player.jersey}</span>}<span className={`goal-badge ${goal != null && goal >= 70 ? 'high' : goal != null && goal >= 45 ? 'medium' : ''}`}>{fmt(goal, 0)}{goal != null && '%'}</span></span><span className="player-name">{player.nombre_corto}</span><span className="player-target">TaP {fmt(player.mercados[markets[2]]?.probabilidad, 0)}{player.mercados[markets[2]]?.probabilidad != null && '%'}</span></button>
+                return <button key={key} className={`player-node ${selected === key ? 'selected' : ''} ${manual.some(m => playerKey(m.team, m.player) === key) ? 'excluded' : ''}`} style={{ left: `${x.toFixed(2)}%`, top: `${y.toFixed(2)}%` }} onClick={() => setSelected(key)} aria-label={`Ver ${player.nombre}, ${team.nombre}`} aria-pressed={selected === key}><span className="player-avatar"><Portrait player={player} />{player.jersey && <span className="jersey-badge">{player.jersey}</span>}<span className={`goal-badge ${goal != null && goal >= (isGk ? 45 : 70) ? 'high' : goal != null && goal >= (isGk ? 30 : 45) ? 'medium' : ''}`}>{fmt(goal, 0)}{goal != null && '%'}</span></span><span className="player-name">{player.nombre_corto}</span><span className="player-target">{subTag} {fmt(subProb, 0)}{subProb != null && '%'}</span></button>
               })}{!team.titulares.length && <span className={`team-unavailable team-unavailable-${teamIndex}`}>{team.nombre}: titulares no disponibles</span>}</div>
             })}
           </div><div className="pitch-footer"><span><i /> Probabilidad de gol</span><span>TaP: tiros a puerta</span><span>Selecciona cualquier jugador</span></div>
@@ -687,7 +691,7 @@ export default function App() {
             )
           })()}
           {hasUnappliedChanges && <button type="button" className="apply-button pending-apply" onClick={simulate} disabled={loading}>Aplicar cambios y Re-simular<Icon name="arrow" size={13} /></button>}
-            <div className="player-stats">{markets.map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
+            <div className="player-stats">{(detail?.player.posicion === 'GK' ? gkMarkets : markets).map(title => <MetricView key={title} title={title} metric={detail?.player.mercados[title]} mini />)}</div><div className="player-note"><Icon name="info" size={12} />Probabilidades y minutos recibidos del servidor.</div>
           </div>
           <div className="exclusions-card card"><div className="small-heading"><h2>Bajas y disponibilidad</h2><span className="count">{autoBajas.length + manual.length}</span></div><div className="exclusions-content"><h3>Bajas detectadas por club</h3>{data ? <div className="bajas-clubs">{[data.barca, data.rival].map(t => {
             const teamAltas = altas.filter(a => a.teamId === t.id)
@@ -746,8 +750,8 @@ export default function App() {
                   <button type="button" className="substitute-main" onClick={() => setSelected(pKey)}>
                     <Portrait player={player} />
                     <span className="substitute-info"><strong>{player.short_name || player.nombre_corto}</strong><small>{player.posicion} · {fmt(player.minutos, 0)}m</small></span>
-                    <span><b>{fmt(player.mercados[markets[0]]?.probabilidad, 0)}%</b> Gol</span>
-                    <span><b>{fmt(player.mercados[markets[2]]?.probabilidad, 0)}%</b> TaP</span>
+                    <span><b>{fmt(player.mercados[player.posicion === 'GK' ? gkMarkets[0] : markets[0]]?.probabilidad, 0)}%</b> {player.posicion === 'GK' ? 'P.Cero' : 'Gol'}</span>
+                    <span><b>{fmt(player.mercados[player.posicion === 'GK' ? gkMarkets[1] : markets[2]]?.probabilidad, 0)}%</b> {player.posicion === 'GK' ? 'Par' : 'TaP'}</span>
                   </button>
                   <div className="substitute-actions">
                     <button type="button" className="sub-action-btn promote" onClick={() => setBenchPromoteId(isPicking ? null : pKey)}>Poner de titular</button>

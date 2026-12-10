@@ -88,10 +88,23 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
         "+1.5 Tiros",
         "+0.5 Tarjeta",
     }
+    gk_required_markets = {
+        "Portería a cero",
+        "+1.5 Paradas",
+        "+2.5 Paradas",
+        "+3.5 Paradas",
+        "+4.5 Paradas",
+        "+0.5 Tarjeta",
+    }
     for player in barca_titulares + rival_titulares:
         assert player["posicion"] in valid_positions
         assert player["headshot_url"] is None or player["headshot_url"].startswith("https://")
-        assert required_markets.issubset(set(player["mercados"].keys()))
+        if player["posicion"] == "GK":
+            assert gk_required_markets.issubset(set(player["mercados"].keys()))
+            assert player["mercados"]["Portería a cero"]["probabilidad"] > 0.0
+            assert player["mercados"]["+1.5 Paradas"]["probabilidad"] > 0.0
+        else:
+            assert required_markets.issubset(set(player["mercados"].keys()))
 
     for player in barca_titulares:
         assert "Pedri" not in player["nombre"]
