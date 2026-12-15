@@ -118,13 +118,23 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
     assert 0.78 <= data["match_info"]["arbitro"]["factor_tarjetas"] <= 1.28
 
     # Check circular statistics categories
-    for cat in ("Goles y Partido", "Córners", "Tiros y Tarjetas", "Marcadores Exactos"):
+    for cat in ("Goles y Partido", "Córners", "Tiros y Tarjetas", "Faltas", "Marcadores Exactos"):
         items = data["estadisticas"][cat]
         assert len(items) >= 1
         for m in items:
             assert m["probabilidad"] is not None
             assert not math.isnan(m["probabilidad"])
             assert 0.0 <= m["probabilidad"] <= 100.0
+
+    faltas_items = data["estadisticas"]["Faltas"]
+    barca_over = next(m for m in faltas_items if m["titulo"].startswith("Barça Más de "))
+    barca_under = next(
+        m for m in faltas_items
+        if m["titulo"] == barca_over["titulo"].replace("Más de ", "Menos de ")
+    )
+    assert math.isclose(barca_over["probabilidad"] + barca_under["probabilidad"], 100.0, abs_tol=0.4)
+    assert any("Deportivo La Coruna Más de " in m["titulo"] for m in faltas_items)
+    assert any("Deportivo La Coruna Menos de " in m["titulo"] for m in faltas_items)
 
 
 def test_match_context_referee_and_confirmed_vs_probable() -> None:

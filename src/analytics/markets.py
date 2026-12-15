@@ -288,10 +288,15 @@ def compute_all_markets(
     fouls_markets: list[MarketOutcome] = []
     for line in _dynamic_lines(tot_fouls):
         fouls_markets.append(_outcome(f"Faltas Totales Over {line}", tot_fouls > line, float(np.mean(tot_fouls))))
+        fouls_markets.append(_outcome(f"Faltas Totales Under {line}", tot_fouls < line, float(np.mean(tot_fouls))))
     for line in _dynamic_lines(barca_fouls):
         fouls_markets.append(_outcome(f"Barcelona Faltas Over {line}", barca_fouls > line, float(np.mean(barca_fouls))))
+        fouls_markets.append(_outcome(f"Barcelona Faltas Under {line}", barca_fouls < line, float(np.mean(barca_fouls))))
     for line in _dynamic_lines(rival_fouls):
         fouls_markets.append(_outcome(f"{rival_name} Faltas Over {line}", rival_fouls > line, float(np.mean(rival_fouls))))
+        fouls_markets.append(_outcome(f"{rival_name} Faltas Under {line}", rival_fouls < line, float(np.mean(rival_fouls))))
+    fouls_markets.append(_outcome("Barcelona Mas Faltas", barca_fouls > rival_fouls, float(np.mean(barca_fouls))))
+    fouls_markets.append(_outcome(f"{rival_name} Mas Faltas", rival_fouls > barca_fouls, float(np.mean(rival_fouls))))
 
     # Player Markets
     barca_player_rows = (

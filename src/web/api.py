@@ -168,6 +168,52 @@ def _central_foul_metrics(fouls_outcomes: list[Any], rival_name: str) -> list[di
     return out
 
 
+def _build_fouls_tab_metrics(fouls_outcomes: list[Any], rival_name: str) -> list[dict[str, Any]]:
+    """Build full Over/Under and H2H team foul markets for the dedicated Faltas tab."""
+    out: list[dict[str, Any]] = []
+    specs = [
+        ("Faltas Totales Over ", lambda line: f"Más de {line} Faltas Totales"),
+        ("Faltas Totales Under ", lambda line: f"Menos de {line} Faltas Totales"),
+        ("Barcelona Faltas Over ", lambda line: f"Barça Más de {line} Faltas"),
+        ("Barcelona Faltas Under ", lambda line: f"Barça Menos de {line} Faltas"),
+        (f"{rival_name} Faltas Over ", lambda line: f"{rival_name} Más de {line} Faltas"),
+        (f"{rival_name} Faltas Under ", lambda line: f"{rival_name} Menos de {line} Faltas"),
+    ]
+    by_prefix: dict[str, list[Any]] = {p: [] for p, _ in specs}
+    for m in fouls_outcomes:
+        mk = str(getattr(m, "market", ""))
+        for prefix, _ in specs:
+            if mk.startswith(prefix):
+                by_prefix[prefix].append(m)
+                break
+    # Pair Over/Under cleanly for Total, Barça, Rival
+    for over_p, under_p in (
+        ("Faltas Totales Over ", "Faltas Totales Under "),
+        ("Barcelona Faltas Over ", "Barcelona Faltas Under "),
+        (f"{rival_name} Faltas Over ", f"{rival_name} Faltas Under "),
+    ):
+        over_fmt = dict(specs)[over_p]
+        under_fmt = dict(specs)[under_p]
+        overs = by_prefix[over_p]
+        unders = by_prefix[under_p]
+        for idx, m_over in enumerate(overs):
+            line_str = str(m_over.market)[len(over_p):]
+            out.append(_metric(over_fmt(line_str), m_over.probability, m_over.fair_odds, m_over.expected_mean))
+            if idx < len(unders):
+                m_under = unders[idx]
+                u_line = str(m_under.market)[len(under_p):]
+                out.append(_metric(under_fmt(u_line), m_under.probability, m_under.fair_odds, m_under.expected_mean))
+    # H2H team fouls
+    for mk_name, label in (
+        ("Barcelona Mas Faltas", "Barça Más Faltas"),
+        (f"{rival_name} Mas Faltas", f"{rival_name} Más Faltas"),
+    ):
+        m = next((x for x in fouls_outcomes if str(getattr(x, "market", "")) == mk_name), None)
+        if m is not None:
+            out.append(_metric(label, m.probability, m.fair_odds, m.expected_mean))
+    return out
+
+
 def _player_contract_payload(
     row: Any,
     line_state: str | None,
@@ -808,6 +854,7 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             _gauge_metric(f"{rival_name} Tarjetas Over 2.5", f"{rival_name} +2.5 Tarjetas", flat, rival_cards),
             *_central_foul_metrics(resultados.get("fouls", []), rival_name),
         ],
+        "Faltas": _build_fouls_tab_metrics(resultados.get("fouls", []), rival_name),
         "Marcadores Exactos": [
             _metric(f"Marcador {m.market}", m.probability, m.fair_odds)
             for m in resultados["exact_scores"]

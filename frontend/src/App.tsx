@@ -32,7 +32,7 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).map(n => n[
 const playerKey = (team: Team, player: Player) => `${team.id}:${player.id}`
 const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta']
 const gkMarkets = ['Portería a cero', '+1.5 Paradas', '+2.5 Paradas', '+3.5 Paradas', '+4.5 Paradas', '+0.5 Tarjeta']
-const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
+const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Faltas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
 type Member = { team: Team; player: Player; starter: boolean }
 
 function compShortLabel(slug: string) {
