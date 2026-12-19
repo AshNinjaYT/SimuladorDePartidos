@@ -498,6 +498,185 @@ def get_schedule(forzar_actualizacion: bool = False) -> dict[str, Any]:
     return data
 
 
+def _fetch_played_match_stats(
+    event_id: str,
+    competition_slug: str,
+    cache: CacheManager,
+) -> dict[str, Any]:
+    """Fetch complete real boxscore and key events for a played match from ESPN."""
+    clean_event = str(event_id).strip()
+    clean_comp = (competition_slug or "esp.1").strip() or "esp.1"
+    cache_key = f"played_match_stats_{clean_comp}_{clean_event}"
+    cached = cache.load_json(cache_key, ttl_hours=24.0, allow_stale=False)
+    if cached.is_hit and isinstance(cached.data, dict):
+        return cached.data
+
+    url = (
+        f"https://site.api.espn.com/apis/site/v2/sports/soccer/"
+        f"{clean_comp}/summary?event={clean_event}"
+    )
+    try:
+        with httpx.Client(
+            timeout=10.0,
+            follow_redirects=True,
+            headers={"User-Agent": config.DEFAULT_USER_AGENTS[0], "Accept": "application/json"},
+        ) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            summary = resp.json()
+    except Exception as exc:
+        stale = cache.load_json(cache_key, allow_stale=True)
+        if stale.is_hit and isinstance(stale.data, dict):
+            return stale.data
+        raise HTTPException(status_code=502, detail=f"No se pudieron obtener estadísticas del partido: {exc}") from exc
+
+    header_comp = (summary.get("header", {}).get("competitions", []) or [{}])[0]
+    competitors = header_comp.get("competitors", []) or []
+    home_comp = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else {})
+    away_comp = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else {})
+
+    resolver = MediaResolver(cache=cache)
+
+    def _team_hdr(comp_obj: dict[str, Any]) -> dict[str, Any]:
+        t = comp_obj.get("team", {}) or {}
+        name = str(t.get("displayName") or t.get("name") or "")
+        logos = t.get("logos", []) or []
+        raw_logo = str(logos[0]["href"]) if logos and logos[0].get("href") else None
+        logo_url = resolver.resolve_team_logo(name, raw_logo) or raw_logo or ""
+        score_raw = comp_obj.get("score")
+        try:
+            score = int(float(score_raw)) if score_raw is not None else None
+        except Exception:
+            score = None
+        return {
+            "id": str(t.get("id") or ""),
+            "nombre": name,
+            "logo_url": logo_url,
+            "score": score,
+        }
+
+    home_info = _team_hdr(home_comp)
+    away_info = _team_hdr(away_comp)
+
+    box_teams = summary.get("boxscore", {}).get("teams", []) or []
+    home_stats_raw: dict[str, str] = {}
+    away_stats_raw: dict[str, str] = {}
+    for bt in box_teams:
+        tid = str((bt.get("team") or {}).get("id") or "")
+        ha = str(bt.get("homeAway") or "")
+        s_map = {
+            str(s.get("name") or ""): str(s.get("displayValue") or "")
+            for s in (bt.get("statistics") or [])
+            if s.get("name")
+        }
+        if (home_info["id"] and tid == home_info["id"]) or ha == "home":
+            home_stats_raw = s_map
+        elif (away_info["id"] and tid == away_info["id"]) or ha == "away":
+            away_stats_raw = s_map
+
+    def _to_num(raw_val: str, scale_pct: bool = False) -> float:
+        try:
+            v = float(str(raw_val).replace("%", "").strip())
+            if scale_pct and 0.0 <= v <= 1.0:
+                v *= 100.0
+            return round(v, 1)
+        except Exception:
+            return 0.0
+
+    stat_specs: list[tuple[str, str, str | None, bool]] = [
+        ("Posesión", "possessionPct", None, True),
+        ("Tiros totales", "totalShots", None, False),
+        ("Tiros a puerta", "shotsOnTarget", None, False),
+        ("Tiros bloqueados", "blockedShots", None, False),
+        ("Córners", "wonCorners", None, False),
+        ("Faltas cometidas", "foulsCommitted", None, False),
+        ("Tarjetas amarillas", "yellowCards", None, False),
+        ("Tarjetas rojas", "redCards", None, False),
+        ("Paradas", "saves", None, False),
+        ("Fueras de juego", "offsides", None, False),
+        ("Pases precisos", "accuratePasses", "totalPasses", False),
+        ("Precisión de pase", "passPct", None, True),
+        ("Centros precisos", "accurateCrosses", "totalCrosses", False),
+        ("Balones largos", "accurateLongBalls", "totalLongBalls", False),
+        ("Entradas ganadas", "effectiveTackles", "totalTackles", False),
+        ("Intercepciones", "interceptions", None, False),
+        ("Despejes", "effectiveClearance", None, False),
+    ]
+    stats_rows: list[dict[str, Any]] = []
+    for label, key, denom_key, is_pct in stat_specs:
+        if key not in home_stats_raw and key not in away_stats_raw:
+            continue
+        hv_raw = home_stats_raw.get(key, "0")
+        av_raw = away_stats_raw.get(key, "0")
+        h_num = _to_num(hv_raw, scale_pct=(is_pct and key != "possessionPct"))
+        a_num = _to_num(av_raw, scale_pct=(is_pct and key != "possessionPct"))
+        if is_pct:
+            h_disp = f"{h_num:.1f}%"
+            a_disp = f"{a_num:.1f}%"
+        elif denom_key and denom_key in home_stats_raw and denom_key in away_stats_raw:
+            h_disp = f"{hv_raw} / {home_stats_raw[denom_key]}"
+            a_disp = f"{av_raw} / {away_stats_raw[denom_key]}"
+        else:
+            h_disp = hv_raw
+            a_disp = av_raw
+        stats_rows.append({
+            "label": label,
+            "home": h_disp,
+            "away": a_disp,
+            "home_num": h_num,
+            "away_num": a_num,
+            "is_pct": is_pct,
+        })
+
+    events: list[dict[str, Any]] = []
+    for ev in (summary.get("keyEvents") or []):
+        ev_type = str((ev.get("type") or {}).get("text") or "")
+        is_goal = bool(ev.get("scoringPlay"))
+        low_t = ev_type.lower()
+        is_red = "red card" in low_t or "tarjeta roja" in low_t
+        is_yellow = ("yellow" in low_t or "card" in low_t or "amarilla" in low_t) and not is_red
+        if not (is_goal or is_red or is_yellow):
+            continue
+        ev_team = str((ev.get("team") or {}).get("displayName") or "")
+        kind = "goal" if is_goal else ("red" if is_red else "yellow")
+        events.append({
+            "minute": str((ev.get("clock") or {}).get("displayValue") or ""),
+            "type": ev_type or ("Gol" if is_goal else "Tarjeta"),
+            "kind": kind,
+            "team": ev_team,
+            "is_home": ev_team.lower() == home_info["nombre"].lower(),
+            "text": str(ev.get("text") or ""),
+        })
+
+    game_info = summary.get("gameInfo", {}) or {}
+    officials = game_info.get("officials", []) or []
+    comp_name = str((summary.get("header", {}).get("league") or {}).get("name") or clean_comp)
+    payload = {
+        "event_id": clean_event,
+        "competition_name": comp_name,
+        "date_iso": str(header_comp.get("date") or ""),
+        "venue": str((game_info.get("venue") or {}).get("fullName") or ""),
+        "referee": str(officials[0].get("displayName") or "") if officials else "",
+        "status": str((header_comp.get("status") or {}).get("type", {}).get("state") or "post"),
+        "home": {"nombre": home_info["nombre"], "logo_url": home_info["logo_url"], "score": home_info["score"]},
+        "away": {"nombre": away_info["nombre"], "logo_url": away_info["logo_url"], "score": away_info["score"]},
+        "stats": stats_rows,
+        "events": events,
+    }
+    if stats_rows:
+        cache.save_json(cache_key, payload)
+    return payload
+
+
+@app.get("/api/match-stats")
+def get_match_stats(
+    event_id: str = Query(..., min_length=2),
+    competition_slug: str = Query("esp.1"),
+) -> dict[str, Any]:
+    cache = CacheManager()
+    return _fetch_played_match_stats(event_id, competition_slug, cache)
+
+
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     cache = CacheManager()

@@ -94,6 +94,20 @@ export type Simulation = {
   compute_backend: string; xi_impact: { barca: TeamXIImpact; rival: TeamXIImpact } | null
   estadisticas: Record<string, Metric[]>; backtest: Metric[]
 }
+export type PlayedMatchStatRow = { label: string; home: string; away: string; home_num: number; away_num: number; is_pct: boolean }
+export type PlayedMatchEvent = { minute: string; type: string; kind: 'goal' | 'yellow' | 'red'; team: string; is_home: boolean; text: string }
+export type PlayedMatchStats = {
+  event_id: string
+  competition_name: string
+  date_iso: string
+  venue: string
+  referee: string
+  status: string
+  home: { nombre: string; logo_url: string; score: number | null }
+  away: { nombre: string; logo_url: string; score: number | null }
+  stats: PlayedMatchStatRow[]
+  events: PlayedMatchEvent[]
+}
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Obj : {}
@@ -192,6 +206,43 @@ export function parseSchedule(value: unknown): ScheduleData {
     upcoming: array(s.upcoming) as ScheduleMatch[],
     played: array(s.played) as ScheduleMatch[],
     by_competition: object(s.by_competition) as ScheduleData['by_competition'],
+  }
+}
+export function parsePlayedMatchStats(value: unknown): PlayedMatchStats {
+  const s = object(value)
+  const h = object(s.home), a = object(s.away)
+  return {
+    event_id: text(s.event_id),
+    competition_name: text(s.competition_name),
+    date_iso: text(s.date_iso),
+    venue: text(s.venue),
+    referee: text(s.referee),
+    status: text(s.status),
+    home: { nombre: text(h.nombre), logo_url: text(h.logo_url), score: number(h.score) },
+    away: { nombre: text(a.nombre), logo_url: text(a.logo_url), score: number(a.score) },
+    stats: array(s.stats).map(v => {
+      const r = object(v)
+      return {
+        label: text(r.label),
+        home: text(r.home),
+        away: text(r.away),
+        home_num: number(r.home_num) ?? 0,
+        away_num: number(r.away_num) ?? 0,
+        is_pct: Boolean(r.is_pct),
+      }
+    }),
+    events: array(s.events).map(v => {
+      const e = object(v)
+      const k = e.kind === 'goal' || e.kind === 'red' ? e.kind : 'yellow'
+      return {
+        minute: text(e.minute),
+        type: text(e.type),
+        kind: k,
+        team: text(e.team),
+        is_home: Boolean(e.is_home),
+        text: text(e.text),
+      }
+    }),
   }
 }
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {

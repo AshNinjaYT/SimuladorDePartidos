@@ -185,6 +185,19 @@ def test_referee_bayesian_shrinkage_factors() -> None:
     assert prof_none == "Sin datos"
 
 
+def test_api_played_match_stats() -> None:
+    resp = client.get("/api/match-stats?event_id=401882783&competition_slug=esp.1")
+    assert resp.status_code == 200
+    d = resp.json()
+    assert d["event_id"] == "401882783"
+    assert d["home"]["score"] is not None
+    assert d["away"]["score"] is not None
+    assert len(d["stats"]) >= 8
+    labels = {s["label"] for s in d["stats"]}
+    assert {"Posesión", "Tiros totales", "Faltas cometidas"}.issubset(labels)
+    assert len(d["events"]) >= 1
+
+
 def test_injuries_exclusion_and_live_ttl(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone
     from src.scrapers.cache_manager import CacheManager

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseMeta, parseSchedule, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type Player, type ScheduleData, type ScheduleMatch, type Simulation, type Team } from './api'
+import { parseMeta, parsePlayedMatchStats, parseSchedule, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type PlayedMatchStats, type Player, type ScheduleData, type ScheduleMatch, type Simulation, type Team } from './api'
 import { RefereeModal } from './components/RefereeModal'
 
 function formatMadridDate(iso: string) {
@@ -32,7 +32,7 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).map(n => n[
 const playerKey = (team: Team, player: Player) => `${team.id}:${player.id}`
 const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta']
 const gkMarkets = ['Portería a cero', '+1.5 Paradas', '+2.5 Paradas', '+3.5 Paradas', '+4.5 Paradas', '+0.5 Tarjeta']
-const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Faltas', 'Jugadores', 'Marcadores Exactos', 'Calculadora EV', 'Backtest']
+const tabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Faltas', 'Jugadores', 'Marcadores Exactos', 'Partido jugado', 'Calculadora EV', 'Backtest']
 type Member = { team: Team; player: Player; starter: boolean }
 
 function compShortLabel(slug: string) {
@@ -223,6 +223,11 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [odds, setOdds] = useState('')
   const [evProbability, setEvProbability] = useState('')
+  const [playedEventId, setPlayedEventId] = useState<string>('')
+  const [playedCompSlug, setPlayedCompSlug] = useState<string>('esp.1')
+  const [playedStats, setPlayedStats] = useState<PlayedMatchStats | null>(null)
+  const [playedLoading, setPlayedLoading] = useState(false)
+  const [playedError, setPlayedError] = useState('')
   const generation = useRef(0)
   const connectGeneration = useRef(0)
   const [reload, setReload] = useState(0)
@@ -237,18 +242,16 @@ export default function App() {
       setMeta(metaRes)
       setSchedule(schedRes)
       const next = schedRes?.next_match
+      const latestPlayed = [...(schedRes?.played || [])].sort((a, b) => b.date_iso.localeCompare(a.date_iso))[0]
+      if (latestPlayed) {
+        setPlayedEventId(old => old || latestPlayed.event_id)
+        setPlayedCompSlug(old => old || latestPlayed.competition_slug)
+      }
       if (next) {
         setOpponent(next.rival_name)
         setVenue(next.barca_es_local ? 'local' : 'visitante')
         setActiveEventId(next.event_id)
         setActiveCompSlug(next.competition_slug)
-        simulateMatch({
-          rivalId: next.rival_name,
-          isLocal: next.barca_es_local,
-          eventId: next.event_id,
-          compSlug: next.competition_slug,
-          metaObj: metaRes,
-        })
       } else {
         setOpponent(old => metaRes.equipos.some(t => t.id === old && t.id !== metaRes.barca_id) ? old : metaRes.equipos.find(t => t.id !== metaRes.barca_id)?.id || '')
       }
@@ -257,6 +260,18 @@ export default function App() {
     return () => { connectGeneration.current++ }
   }, [base, reload])
   useEffect(() => { if (toast) { const timeout = setTimeout(() => setToast(''), 2500); return () => clearTimeout(timeout) } }, [toast])
+  useEffect(() => {
+    if (tab !== 'Partido jugado' || !playedEventId) return
+    let cancelled = false
+    setPlayedLoading(true)
+    setPlayedError('')
+    requestApi(base, `/api/match-stats?event_id=${encodeURIComponent(playedEventId)}&competition_slug=${encodeURIComponent(playedCompSlug || 'esp.1')}`)
+      .then(parsePlayedMatchStats)
+      .then(res => { if (!cancelled) setPlayedStats(res) })
+      .catch(e => { if (!cancelled) setPlayedError(e instanceof Error ? e.message : 'No se pudieron cargar las estadísticas del partido.') })
+      .finally(() => { if (!cancelled) setPlayedLoading(false) })
+    return () => { cancelled = true }
+  }, [tab, playedEventId, playedCompSlug, base])
   useEffect(() => {
     if (schedDrawerOpen && nextMatchRowRef.current) {
       const id = setTimeout(() => {
@@ -423,12 +438,11 @@ export default function App() {
     setVenue(m.barca_es_local ? 'local' : 'visitante')
     setActiveEventId(m.event_id)
     setActiveCompSlug(m.competition_slug)
-    simulateMatch({
-      rivalId: m.rival_name,
-      isLocal: m.barca_es_local,
-      eventId: m.event_id,
-      compSlug: m.competition_slug,
-    })
+    if (m.status === 'played') {
+      setPlayedEventId(m.event_id)
+      setPlayedCompSlug(m.competition_slug)
+    }
+    setToast(`Partido seleccionado: ${m.home_team} vs ${m.away_team}. Pulsa Simular cuando estés listo.`)
   }
   const searchResults = search ? allSearchableMembers.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
   const benchTeam = data ? bench === 'barca' ? data.barca : data.rival : undefined
@@ -777,7 +791,109 @@ export default function App() {
       </section>
       <section className="statistics-section"><div className="statistics-heading"><div><span className="eyebrow">EXPLORA LOS ESCENARIOS</span><h2>Cada probabilidad, en perspectiva.</h2></div><div className="probability-legend"><span><i className="green" />≥ 70%</span><span><i className="amber" />45–69.9%</span><span><i className="red" />&lt; 45%</span></div></div><div className="tabs" role="tablist" aria-label="Categorías de estadísticas">{tabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
         <div role="tabpanel" aria-label={tab}>
-          {tab === 'Jugadores' ? <><div className="players-filters"><label>Equipo<select value={playersFilter} onChange={e => setPlayersFilter(e.target.value)}>{['FC Barcelona', 'Rival', 'Ambos'].map(f => <option key={f}>{f}</option>)}</select></label><label>Mercado<select value={market} onChange={e => setMarket(e.target.value)}>{['+0.5 Gol', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta'].map(m => <option key={m}>{m}</option>)}</select></label></div>{marketPlayers.length ? <div className="metrics-grid">{marketPlayers.map(m => <MetricView key={playerKey(m.team, m.player)} title={m.player.nombre_corto} metric={m.player.mercados[market]}><button className="metric-player" onClick={() => setSelected(playerKey(m.team, m.player))} aria-label={`Ver detalle de ${m.player.nombre}`}><Portrait player={m.player} /><span>{m.team.nombre}</span></button></MetricView>)}</div> : <Empty title="Todavía no hay jugadores disponibles" text="Los mercados individuales se mostrarán al recibir las plantillas." />}</> : tab === 'Calculadora EV' ? <div className="ev-card card"><div><h3>¿Hay valor en la cuota?</h3><p>Introduce una probabilidad y una cuota para calcular su valor esperado.</p></div><label>Probabilidad (%)<input type="number" min="0" max="100" step=".1" value={evProbability} onChange={e => setEvProbability(e.target.value)} placeholder="0–100" /></label><label>Cuota ofrecida<input type="number" min="1" step=".01" value={odds} onChange={e => setOdds(e.target.value)} placeholder="@0.00" /></label><div className={`ev-result ${ev != null && ev >= 0 ? 'positive' : ''}`}><span>Valor esperado</span><strong>{ev == null ? '—' : `${ev.toFixed(2)}%`}</strong><small>Por cada 100 € de referencia</small></div></div> : stats?.length ? <div className="metrics-grid">{stats.map((metric, i) => <MetricView key={`${metric.titulo}:${i}`} metric={metric} />)}</div> : <div className="statistics-empty card"><Empty title={data ? 'El servidor no ha enviado este mercado' : 'Las probabilidades llegan con el partido'} text={data ? 'No se calcularán ni rellenarán estadísticas que no estén en la respuesta.' : 'Ejecuta una simulación para consultar las estadísticas y sus cuotas justas.'} icon="pitch" /></div>}
+          {tab === 'Jugadores' ? <><div className="players-filters"><label>Equipo<select value={playersFilter} onChange={e => setPlayersFilter(e.target.value)}>{['FC Barcelona', 'Rival', 'Ambos'].map(f => <option key={f}>{f}</option>)}</select></label><label>Mercado<select value={market} onChange={e => setMarket(e.target.value)}>{['+0.5 Gol', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Tarjeta'].map(m => <option key={m}>{m}</option>)}</select></label></div>{marketPlayers.length ? <div className="metrics-grid">{marketPlayers.map(m => <MetricView key={playerKey(m.team, m.player)} title={m.player.nombre_corto} metric={m.player.mercados[market]}><button className="metric-player" onClick={() => setSelected(playerKey(m.team, m.player))} aria-label={`Ver detalle de ${m.player.nombre}`}><Portrait player={m.player} /><span>{m.team.nombre}</span></button></MetricView>)}</div> : <Empty title="Todavía no hay jugadores disponibles" text="Los mercados individuales se mostrarán al recibir las plantillas." />}</> : tab === 'Partido jugado' ? (() => {
+            const playedList = [...(schedule?.played || [])].sort((a, b) => b.date_iso.localeCompare(a.date_iso))
+            return (
+              <div className="played-panel">
+                <div className="played-toolbar card">
+                  <label>
+                    <span>Partido finalizado</span>
+                    <select
+                      disabled={!playedList.length || playedLoading}
+                      value={playedEventId}
+                      onChange={e => {
+                        const chosen = playedList.find(m => m.event_id === e.target.value)
+                        if (chosen) {
+                          setPlayedEventId(chosen.event_id)
+                          setPlayedCompSlug(chosen.competition_slug)
+                        }
+                      }}
+                    >
+                      {!playedList.length && <option value="">Sin partidos jugados disponibles</option>}
+                      {playedList.map(m => (
+                        <option key={m.event_id} value={m.event_id}>
+                          {`${m.home_team} ${m.home_score ?? '–'}-${m.away_score ?? '–'} ${m.away_team} · ${m.competition_name} (${formatMadridDate(m.date_iso)})`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {playedLoading ? (
+                  <div className="statistics-empty card"><Empty title="Cargando estadísticas reales del partido…" text="Consultando boxscore, posesión, tiros, pases, faltas y eventos clave." icon="pitch" /></div>
+                ) : playedError ? (
+                  <div className="statistics-empty card"><Empty title="No se pudieron cargar las estadísticas" text={playedError} icon="pitch" /></div>
+                ) : playedStats && playedStats.stats.length ? (
+                  <div className="played-card card">
+                    <div className="played-header">
+                      <div className="played-meta">
+                        <span>{playedStats.competition_name}</span>
+                        <span>·</span>
+                        <span>{formatMadridDate(playedStats.date_iso)}</span>
+                        {playedStats.venue && <><span>·</span><span>{playedStats.venue}</span></>}
+                        {playedStats.referee && <><span>·</span><span>Árbitro: {playedStats.referee}</span></>}
+                      </div>
+                      <div className="played-scoreline">
+                        <div className="played-side home">
+                          <span>{playedStats.home.nombre}</span>
+                          <SafeImage src={playedStats.home.logo_url} name={playedStats.home.nombre} fallback={initials(playedStats.home.nombre)} className="club-logo" apiBase={base} />
+                        </div>
+                        <div className="played-score-box">
+                          <strong>{playedStats.home.score ?? '—'}</strong>
+                          <span>–</span>
+                          <strong>{playedStats.away.score ?? '—'}</strong>
+                        </div>
+                        <div className="played-side away">
+                          <SafeImage src={playedStats.away.logo_url} name={playedStats.away.nombre} fallback={initials(playedStats.away.nombre)} className="club-logo" apiBase={base} />
+                          <span>{playedStats.away.nombre}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {playedStats.events.length > 0 && (
+                      <div className="played-events">
+                        <h3>Eventos clave</h3>
+                        <div className="played-events-list">
+                          {playedStats.events.map((ev, idx) => (
+                            <div key={idx} className={`played-event-row ${ev.kind}`}>
+                              <span className="ev-min">{ev.minute || '—'}</span>
+                              <span className={`ev-badge ${ev.kind}`}>{ev.kind === 'goal' ? 'GOL' : ev.kind === 'red' ? 'ROJA' : 'AMARILLA'}</span>
+                              <span className="ev-team">{ev.team}</span>
+                              <span className="ev-text">{ev.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="played-stats-list">
+                      <h3>Estadísticas completas del partido</h3>
+                      {playedStats.stats.map(row => {
+                        const tot = Math.max(1e-6, row.home_num + row.away_num)
+                        const homePct = (row.home_num / tot) * 100
+                        const awayPct = (row.away_num / tot) * 100
+                        return (
+                          <div key={row.label} className="played-stat-row">
+                            <div className="played-stat-values">
+                              <strong className={row.home_num >= row.away_num ? 'lead' : ''}>{row.home}</strong>
+                              <span>{row.label}</span>
+                              <strong className={row.away_num >= row.home_num ? 'lead' : ''}>{row.away}</strong>
+                            </div>
+                            <div className="played-stat-bars">
+                              <div className="bar-left"><i style={{ width: `${homePct.toFixed(1)}%` }} className={row.home_num >= row.away_num ? 'active' : ''} /></div>
+                              <div className="bar-right"><i style={{ width: `${awayPct.toFixed(1)}%` }} className={row.away_num >= row.home_num ? 'active' : ''} /></div>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="statistics-empty card"><Empty title="Sin estadísticas disponibles" text="Selecciona un partido finalizado para consultar sus estadísticas completas." icon="pitch" /></div>
+                )}
+              </div>
+            )
+          })() : tab === 'Calculadora EV' ? <div className="ev-card card"><div><h3>¿Hay valor en la cuota?</h3><p>Introduce una probabilidad y una cuota para calcular su valor esperado.</p></div><label>Probabilidad (%)<input type="number" min="0" max="100" step=".1" value={evProbability} onChange={e => setEvProbability(e.target.value)} placeholder="0–100" /></label><label>Cuota ofrecida<input type="number" min="1" step=".01" value={odds} onChange={e => setOdds(e.target.value)} placeholder="@0.00" /></label><div className={`ev-result ${ev != null && ev >= 0 ? 'positive' : ''}`}><span>Valor esperado</span><strong>{ev == null ? '—' : `${ev.toFixed(2)}%`}</strong><small>Por cada 100 € de referencia</small></div></div> : stats?.length ? <div className="metrics-grid">{stats.map((metric, i) => <MetricView key={`${metric.titulo}:${i}`} metric={metric} />)}</div> : <div className="statistics-empty card"><Empty title={data ? 'El servidor no ha enviado este mercado' : 'Las probabilidades llegan con el partido'} text={data ? 'No se calcularán ni rellenarán estadísticas que no estén en la respuesta.' : 'Ejecuta una simulación para consultar las estadísticas y sus cuotas justas.'} icon="pitch" /></div>}
         </div><div className="stats-footnote"><span><Icon name="info" size={13} />Datos de la API. Una probabilidad no garantiza un resultado.</span><span><i className={data ? 'green' : ''} />{data ? 'Respuesta recibida' : 'Sin resultados cargados'}</span></div>
       </section>
     </main><footer className="site-footer"><span className="footer-brand">barça<span>predict</span></span><span>El fútbol es impredecible. Entenderlo, no tanto.</span><span>Analítica independiente</span></footer>
