@@ -142,6 +142,9 @@ def compute_all_markets(
 
     barca_g = hg if sim.barca_is_home else ag
     rival_g = ag if sim.barca_is_home else hg
+    barca_ht = ht_hg if sim.barca_is_home else ht_ag
+    barca_2h = sim.goals_2h_home if sim.barca_is_home else sim.goals_2h_away
+    h2_tot = sim.goals_2h_home + sim.goals_2h_away
     rival_name = sim.away_team if sim.barca_is_home else sim.home_team
 
     # 1X2 & Double Chance & DNB
@@ -172,6 +175,12 @@ def compute_all_markets(
     for line in (0.5, 1.5, 2.5):
         goals_ou.append(_outcome(f"Barcelona Over {line}", barca_g > line, float(np.mean(barca_g))))
         goals_ou.append(_outcome(f"{rival_name} Over {line}", rival_g > line, float(np.mean(rival_g))))
+
+    goals_ou.extend([
+        _outcome("Barcelona Porteria a Cero", rival_g == 0),
+        _outcome("Barcelona Gana a Cero", (barca_g > 0) & (rival_g == 0)),
+        _outcome("Barcelona Marca Ambas Mitades", (barca_ht >= 1) & (barca_2h >= 1)),
+    ])
 
     btts_yes = _outcome("BTTS Si", (hg >= 1) & (ag >= 1))
     btts_no = _outcome("BTTS No", (hg == 0) | (ag == 0))
@@ -204,6 +213,9 @@ def compute_all_markets(
         _outcome("1T Over 0.5", ht_tot > 0.5, float(np.mean(ht_tot))),
         _outcome("1T Over 1.5", ht_tot > 1.5, float(np.mean(ht_tot))),
         _outcome("1T BTTS Si", (ht_hg >= 1) & (ht_ag >= 1)),
+        _outcome("2T Over 0.5", h2_tot > 0.5, float(np.mean(h2_tot))),
+        _outcome("2T Over 1.5", h2_tot > 1.5, float(np.mean(h2_tot))),
+        _outcome("Mas goles en 2T", h2_tot > ht_tot),
     ]
 
     # Top 8 Exact Scores
@@ -226,21 +238,37 @@ def compute_all_markets(
         _outcome(f"Corners Over {line}", tot_corners > line, float(np.mean(tot_corners)))
         for line in (7.5, 8.5, 9.5, 10.5)
     ]
-    for line in (2.5, 3.5, 4.5, 5.5, 6.5):
+    for line in (8.5, 9.5, 10.5):
+        corners_markets.append(_outcome(f"Corners Under {line}", tot_corners < line, float(np.mean(tot_corners))))
+    for line in (2.5, 3.5, 4.5, 5.5, 6.5, 7.5):
         if line >= 3.5:
             corners_markets.append(
                 _outcome(f"Barcelona Corners Over {line}", barca_corners > line, float(np.mean(barca_corners)))
             )
-        corners_markets.append(
-            _outcome(f"{rival_name} Corners Over {line}", rival_corners > line, float(np.mean(rival_corners)))
-        )
+        if line <= 6.5:
+            corners_markets.append(
+                _outcome(f"{rival_name} Corners Over {line}", rival_corners > line, float(np.mean(rival_corners)))
+            )
     corners_markets.extend([
+        _outcome("Barcelona Corners Under 5.5", barca_corners < 5.5, float(np.mean(barca_corners))),
+        _outcome(f"{rival_name} Corners Under 4.5", rival_corners < 4.5, float(np.mean(rival_corners))),
         _outcome(f"Ganador Corners 1 ({sim.home_team})", sim.corners_home > sim.corners_away),
         _outcome("Ganador Corners X", sim.corners_home == sim.corners_away),
         _outcome(f"Ganador Corners 2 ({sim.away_team})", sim.corners_home < sim.corners_away),
+        _outcome(f"{rival_name} Mas Corners", rival_corners > barca_corners),
+        _outcome("Barcelona Corners AH -1.5", (barca_corners - rival_corners) > 1.5),
+        _outcome("Barcelona Corners AH -2.5", (barca_corners - rival_corners) > 2.5),
     ])
+    if sim.corners_ht_home is not None and sim.corners_ht_away is not None:
+        tot_c_ht = sim.corners_ht_home + sim.corners_ht_away
+        barca_c_ht = sim.corners_ht_home if sim.barca_is_home else sim.corners_ht_away
+        corners_markets.extend([
+            _outcome("1T Corners Over 3.5", tot_c_ht > 3.5, float(np.mean(tot_c_ht))),
+            _outcome("1T Corners Over 4.5", tot_c_ht > 4.5, float(np.mean(tot_c_ht))),
+            _outcome("1T Barcelona Corners Over 2.5", barca_c_ht > 2.5, float(np.mean(barca_c_ht))),
+        ])
 
-    # Shots & Shots on Target (dynamic lines centered on expected mean)
+    # Shots & Shots on Target (dynamic lines + fixed anchor lines)
     tot_shots = sim.shots_home + sim.shots_away
     barca_shots = sim.shots_home if sim.barca_is_home else sim.shots_away
     rival_shots = sim.shots_away if sim.barca_is_home else sim.shots_home
@@ -249,27 +277,40 @@ def compute_all_markets(
     barca_sot = sim.sot_home if sim.barca_is_home else sim.sot_away
     rival_sot = sim.sot_away if sim.barca_is_home else sim.sot_home
 
+    def _append_unique(lst: list[MarketOutcome], item: MarketOutcome) -> None:
+        if not any(m.market == item.market for m in lst):
+            lst.append(item)
+
     shots_markets: list[MarketOutcome] = []
     for line in _dynamic_lines(tot_shots):
         shots_markets.append(_outcome(f"Tiros Totales Over {line}", tot_shots > line, float(np.mean(tot_shots))))
+    for line in (22.5, 24.5, 26.5):
+        _append_unique(shots_markets, _outcome(f"Tiros Totales Over {line}", tot_shots > line, float(np.mean(tot_shots))))
     for line in _dynamic_lines(barca_shots):
         shots_markets.append(_outcome(f"Barcelona Tiros Over {line}", barca_shots > line, float(np.mean(barca_shots))))
+    for line in (13.5, 15.5):
+        _append_unique(shots_markets, _outcome(f"Barcelona Tiros Over {line}", barca_shots > line, float(np.mean(barca_shots))))
     for line in _dynamic_lines(rival_shots):
         shots_markets.append(_outcome(f"{rival_name} Tiros Over {line}", rival_shots > line, float(np.mean(rival_shots))))
+    for line in (7.5, 9.5):
+        _append_unique(shots_markets, _outcome(f"{rival_name} Tiros Over {line}", rival_shots > line, float(np.mean(rival_shots))))
 
     sot_markets: list[MarketOutcome] = []
     for line in _dynamic_lines(tot_sot):
         sot_markets.append(_outcome(f"Tiros a Puerta Totales Over {line}", tot_sot > line, float(np.mean(tot_sot))))
+    for line in (7.5, 8.5, 9.5):
+        _append_unique(sot_markets, _outcome(f"Tiros a Puerta Totales Over {line}", tot_sot > line, float(np.mean(tot_sot))))
     for line in _dynamic_lines(barca_sot):
         sot_markets.append(_outcome(f"Barcelona Tiros a Puerta Over {line}", barca_sot > line, float(np.mean(barca_sot))))
     for line in (4.5, 5.5, 6.5):
-        key = f"Barcelona Tiros a Puerta Over {line}"
-        if not any(m.market == key for m in sot_markets):
-            sot_markets.append(_outcome(key, barca_sot > line, float(np.mean(barca_sot))))
+        _append_unique(sot_markets, _outcome(f"Barcelona Tiros a Puerta Over {line}", barca_sot > line, float(np.mean(barca_sot))))
     for line in _dynamic_lines(rival_sot):
         sot_markets.append(_outcome(f"{rival_name} Tiros a Puerta Over {line}", rival_sot > line, float(np.mean(rival_sot))))
+    for line in (2.5, 3.5, 4.5):
+        _append_unique(sot_markets, _outcome(f"{rival_name} Tiros a Puerta Over {line}", rival_sot > line, float(np.mean(rival_sot))))
+    sot_markets.append(_outcome("Barcelona Mas Tiros a Puerta", barca_sot > rival_sot))
 
-    # Cards & Fouls
+    # Cards, Red Cards, Penalties & Fouls
     tot_cards = sim.cards_home + sim.cards_away
     barca_cards = sim.cards_home if sim.barca_is_home else sim.cards_away
     rival_cards = sim.cards_away if sim.barca_is_home else sim.cards_home
@@ -278,9 +319,35 @@ def compute_all_markets(
         _outcome(f"Tarjetas Totales Over {line}", tot_cards > line, float(np.mean(tot_cards)))
         for line in (3.5, 4.5, 5.5)
     ]
+    cards_markets.append(_outcome("Tarjetas Totales Under 4.5", tot_cards < 4.5, float(np.mean(tot_cards))))
     for line in (1.5, 2.5):
         cards_markets.append(_outcome(f"Barcelona Tarjetas Over {line}", barca_cards > line, float(np.mean(barca_cards))))
         cards_markets.append(_outcome(f"{rival_name} Tarjetas Over {line}", rival_cards > line, float(np.mean(rival_cards))))
+    cards_markets.extend([
+        _outcome("Barcelona Tarjetas Under 1.5", barca_cards < 1.5, float(np.mean(barca_cards))),
+        _outcome(f"{rival_name} Tarjetas Under 2.5", rival_cards < 2.5, float(np.mean(rival_cards))),
+        _outcome("Ambos Equipos +1.5 Tarjetas", (barca_cards >= 2) & (rival_cards >= 2)),
+        _outcome("Barcelona Mas Tarjetas", barca_cards > rival_cards),
+        _outcome(f"{rival_name} Mas Tarjetas", rival_cards > barca_cards),
+    ])
+    if sim.red_cards_home is not None and sim.red_cards_away is not None:
+        barca_reds = sim.red_cards_home if sim.barca_is_home else sim.red_cards_away
+        rival_reds = sim.red_cards_away if sim.barca_is_home else sim.red_cards_home
+        tot_reds = barca_reds + rival_reds
+        cards_markets.extend([
+            _outcome("Tarjeta Roja en el Partido", tot_reds >= 1, float(np.mean(tot_reds))),
+            _outcome("Tarjeta Roja Barcelona", barca_reds >= 1, float(np.mean(barca_reds))),
+            _outcome(f"Tarjeta Roja {rival_name}", rival_reds >= 1, float(np.mean(rival_reds))),
+        ])
+    if sim.penalties_home is not None and sim.penalties_away is not None:
+        barca_pens = sim.penalties_home if sim.barca_is_home else sim.penalties_away
+        rival_pens = sim.penalties_away if sim.barca_is_home else sim.penalties_home
+        tot_pens = barca_pens + rival_pens
+        cards_markets.extend([
+            _outcome("Penalti en el Partido", tot_pens >= 1, float(np.mean(tot_pens))),
+            _outcome("Penalti a Favor Barcelona", barca_pens >= 1, float(np.mean(barca_pens))),
+            _outcome(f"Penalti a Favor {rival_name}", rival_pens >= 1, float(np.mean(rival_pens))),
+        ])
 
     tot_fouls = sim.fouls_home + sim.fouls_away
     barca_fouls = sim.fouls_home if sim.barca_is_home else sim.fouls_away

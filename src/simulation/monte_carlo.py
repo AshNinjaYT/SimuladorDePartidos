@@ -69,6 +69,12 @@ class MatchSimulationResult:
     cards_home: np.ndarray
     cards_away: np.ndarray
     compute_backend: str = "CPU (NumPy)"
+    corners_ht_home: np.ndarray | None = None
+    corners_ht_away: np.ndarray | None = None
+    red_cards_home: np.ndarray | None = None
+    red_cards_away: np.ndarray | None = None
+    penalties_home: np.ndarray | None = None
+    penalties_away: np.ndarray | None = None
 
 
 def _simulate_torch_cuda(
@@ -138,6 +144,12 @@ def _simulate_torch_cuda(
         fouls_away = _nb(dispersions.fouls.r, expectations.fouls_away)
         cards_home = _nb(dispersions.cards.r, expectations.cards_home)
         cards_away = _nb(dispersions.cards.r, expectations.cards_away)
+        corners_ht_home = torch.distributions.Binomial(corners_home.float(), 0.46).sample().to(torch.int64)
+        corners_ht_away = torch.distributions.Binomial(corners_away.float(), 0.46).sample().to(torch.int64)
+        red_cards_home = _pois(max(0.01, expectations.red_cards_home))
+        red_cards_away = _pois(max(0.01, expectations.red_cards_away))
+        penalties_home = _pois(max(0.01, expectations.penalties_home))
+        penalties_away = _pois(max(0.01, expectations.penalties_away))
 
         return tuple(
             arr.cpu().numpy()
@@ -145,6 +157,8 @@ def _simulate_torch_cuda(
                 ht_h, ht_a, h2_h, h2_a, ft_h, ft_a,
                 corners_home, corners_away, shots_home, shots_away,
                 sot_home, sot_away, fouls_home, fouls_away, cards_home, cards_away,
+                corners_ht_home, corners_ht_away, red_cards_home, red_cards_away,
+                penalties_home, penalties_away,
             )
         )
     except Exception as exc:
@@ -169,6 +183,8 @@ def simulate_match_vectorized(
                 ht_h, ht_a, h2_h, h2_a, ft_h, ft_a,
                 corners_home, corners_away, shots_home, shots_away,
                 sot_home, sot_away, fouls_home, fouls_away, cards_home, cards_away,
+                corners_ht_home, corners_ht_away, red_cards_home, red_cards_away,
+                penalties_home, penalties_away,
             ) = gpu_out
             return MatchSimulationResult(
                 n_simulations=n_simulations,
@@ -193,6 +209,12 @@ def simulate_match_vectorized(
                 cards_home=cards_home,
                 cards_away=cards_away,
                 compute_backend="GPU (CUDA)",
+                corners_ht_home=corners_ht_home,
+                corners_ht_away=corners_ht_away,
+                red_cards_home=red_cards_home,
+                red_cards_away=red_cards_away,
+                penalties_home=penalties_home,
+                penalties_away=penalties_away,
             )
 
     rng = np.random.default_rng(seed)
@@ -273,6 +295,14 @@ def simulate_match_vectorized(
         r_cd, r_cd / (r_cd + expectations.cards_away), size=n_simulations
     )
 
+    # 7. First-half corners, red cards, and penalties
+    corners_ht_home = rng.binomial(corners_home, 0.46)
+    corners_ht_away = rng.binomial(corners_away, 0.46)
+    red_cards_home = rng.poisson(max(0.01, expectations.red_cards_home), size=n_simulations)
+    red_cards_away = rng.poisson(max(0.01, expectations.red_cards_away), size=n_simulations)
+    penalties_home = rng.poisson(max(0.01, expectations.penalties_home), size=n_simulations)
+    penalties_away = rng.poisson(max(0.01, expectations.penalties_away), size=n_simulations)
+
     elapsed = time.perf_counter() - t0
 
     return MatchSimulationResult(
@@ -297,4 +327,10 @@ def simulate_match_vectorized(
         fouls_away=fouls_away,
         cards_home=cards_home,
         cards_away=cards_away,
+        corners_ht_home=corners_ht_home,
+        corners_ht_away=corners_ht_away,
+        red_cards_home=red_cards_home,
+        red_cards_away=red_cards_away,
+        penalties_home=penalties_home,
+        penalties_away=penalties_away,
     )

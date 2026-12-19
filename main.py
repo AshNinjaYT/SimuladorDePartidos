@@ -199,10 +199,30 @@ def simular_partido(
     )
     home_xi = barca_xi if barca_es_local else rival_xi
     away_xi = rival_xi if barca_es_local else barca_xi
+    adj_cards_h = expectations.cards_home * home_xi.cards_factor
+    adj_cards_a = expectations.cards_away * away_xi.cards_factor
+    adj_lam_h = expectations.lambda_home * home_xi.attack_factor * away_xi.defense_factor
+    adj_lam_a = expectations.lambda_away * away_xi.attack_factor * home_xi.defense_factor
+
+    sample_w = min(1.0, float(referee_profile.partidos_muestra) / 20.0) if referee_profile.partidos_muestra > 0 else 0.0
+    ref_red_raw = referee_profile.rojas_por_partido if referee_profile.rojas_por_partido is not None else 0.22
+    tot_red_exp = max(0.12, min(0.45, (sample_w * ref_red_raw + (1.0 - sample_w) * 0.22) * referee_factor))
+    card_denom = max(1e-6, adj_cards_h + adj_cards_a)
+    red_h_exp = tot_red_exp * (adj_cards_h / card_denom)
+    red_a_exp = tot_red_exp * (adj_cards_a / card_denom)
+
+    ref_pen_raw = referee_profile.penaltis_por_partido if referee_profile.penaltis_por_partido is not None else 0.28
+    tot_pen_exp = max(0.14, min(0.55, sample_w * ref_pen_raw + (1.0 - sample_w) * 0.28))
+    lh_pow = max(0.2, adj_lam_h) ** 0.85
+    la_pow = max(0.2, adj_lam_a) ** 0.85
+    pen_denom = lh_pow + la_pow
+    pen_h_exp = tot_pen_exp * (lh_pow / pen_denom)
+    pen_a_exp = tot_pen_exp * (la_pow / pen_denom)
+
     expectations = _dc_replace(
         expectations,
-        lambda_home=expectations.lambda_home * home_xi.attack_factor * away_xi.defense_factor,
-        lambda_away=expectations.lambda_away * away_xi.attack_factor * home_xi.defense_factor,
+        lambda_home=adj_lam_h,
+        lambda_away=adj_lam_a,
         lambda_ht_home=expectations.lambda_ht_home * home_xi.attack_factor * away_xi.defense_factor,
         lambda_ht_away=expectations.lambda_ht_away * away_xi.attack_factor * home_xi.defense_factor,
         lambda_2h_home=expectations.lambda_2h_home * home_xi.attack_factor * away_xi.defense_factor,
@@ -213,8 +233,12 @@ def simular_partido(
         shots_away=expectations.shots_away * away_xi.shots_factor * home_xi.defense_factor,
         sot_home=expectations.sot_home * home_xi.shots_factor * away_xi.defense_factor,
         sot_away=expectations.sot_away * away_xi.shots_factor * home_xi.defense_factor,
-        cards_home=expectations.cards_home * home_xi.cards_factor,
-        cards_away=expectations.cards_away * away_xi.cards_factor,
+        cards_home=adj_cards_h,
+        cards_away=adj_cards_a,
+        red_cards_home=red_h_exp,
+        red_cards_away=red_a_exp,
+        penalties_home=pen_h_exp,
+        penalties_away=pen_a_exp,
     )
 
     dispersions = estimate_league_dispersions(matches_df)

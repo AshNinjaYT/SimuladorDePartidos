@@ -136,6 +136,21 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
     assert any("Deportivo La Coruna Más de " in m["titulo"] for m in faltas_items)
     assert any("Deportivo La Coruna Menos de " in m["titulo"] for m in faltas_items)
 
+    tyt_titles = {m["titulo"] for m in data["estadisticas"]["Tiros y Tarjetas"]}
+    assert {
+        "Habrá Penalti (+0.5)",
+        "Penalti a Favor Barça",
+        "Habrá Tarjeta Roja (+0.5)",
+        "+22.5 Tiros Totales",
+        "Barça Más Tarjetas",
+    }.issubset(tyt_titles)
+    cor_titles = {m["titulo"] for m in data["estadisticas"]["Córners"]}
+    assert {
+        "-8.5 Córners Totales",
+        "1ª Mitad +3.5 Córners",
+        "Barça Córners -1.5",
+    }.issubset(cor_titles)
+
 
 def test_match_context_referee_and_confirmed_vs_probable() -> None:
     from src.scrapers.match_context import MatchContextClient

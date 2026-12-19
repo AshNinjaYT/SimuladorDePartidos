@@ -984,6 +984,11 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     tot_corners = barca_corners + rival_corners
 
     barca_sot = meta["expected_sot_home"] if barca_local else meta["expected_sot_away"]
+    rival_sot = meta["expected_sot_away"] if barca_local else meta["expected_sot_home"]
+    tot_sot = barca_sot + rival_sot
+    barca_shots = meta["expected_shots_home"] if barca_local else meta["expected_shots_away"]
+    rival_shots = meta["expected_shots_away"] if barca_local else meta["expected_shots_home"]
+    tot_shots = barca_shots + rival_shots
     barca_cards = meta["expected_cards_home"] if barca_local else meta["expected_cards_away"]
     rival_cards = meta["expected_cards_away"] if barca_local else meta["expected_cards_home"]
     tot_cards = barca_cards + rival_cards
@@ -991,7 +996,10 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
     barca_win_key = f"1 ({home})" if barca_local else f"2 ({away})"
     rival_win_key = f"2 ({away})" if barca_local else f"1 ({home})"
     dc_barca_key = "1X" if barca_local else "X2"
+    dnb_barca_key = f"DNB {home}" if barca_local else f"DNB {away}"
+    ht_barca_win_key = f"1T 1 ({home})" if barca_local else f"1T 2 ({away})"
     barca_corners_win_key = f"Ganador Corners 1 ({home})" if barca_local else f"Ganador Corners 2 ({away})"
+    rival_corners_win_key = f"Ganador Corners 2 ({away})" if barca_local else f"Ganador Corners 1 ({home})"
 
     estadisticas = {
         "Goles y Partido": [
@@ -999,38 +1007,91 @@ def simulate_endpoint(req: SimulateRequest) -> dict[str, Any]:
             _gauge_metric("X (Empate)", "Empate", flat),
             _gauge_metric(rival_win_key, f"Victoria {rival_name}", flat, rival_xg),
             _gauge_metric(dc_barca_key, f"Doble Oportunidad {dc_barca_key}", flat),
+            _gauge_metric(dnb_barca_key, "DNB Barça (Sin Empate)", flat),
             _gauge_metric("Total Over 0.5", "+0.5 Goles Totales", flat, tot_xg),
             _gauge_metric("Total Over 1.5", "+1.5 Goles Totales", flat, tot_xg),
             _gauge_metric("Total Over 2.5", "+2.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("Total Under 2.5", "-2.5 Goles Totales", flat, tot_xg),
             _gauge_metric("Total Over 3.5", "+3.5 Goles Totales", flat, tot_xg),
+            _gauge_metric("Total Under 3.5", "-3.5 Goles Totales", flat, tot_xg),
             _gauge_metric("BTTS Si", "Ambos Marcan (BTTS)", flat),
             _gauge_metric("Barcelona Over 1.5", "Barça +1.5 Goles", flat, barca_xg),
             _gauge_metric("Barcelona Over 2.5", "Barça +2.5 Goles", flat, barca_xg),
             _gauge_metric(f"{rival_name} Over 0.5", f"{rival_name} +0.5 Goles", flat, rival_xg),
+            _gauge_metric("Barcelona Porteria a Cero", "Barça Portería a Cero", flat),
+            _gauge_metric("Barcelona Gana a Cero", "Barça Gana a Cero", flat),
+            _gauge_metric("Barcelona Marca Ambas Mitades", "Barça Marca Ambas Mitades", flat),
+            _gauge_metric(ht_barca_win_key, "1ª Mitad Victoria Barça", flat),
             _gauge_metric("1T Over 0.5", "1a Mitad +0.5 Goles", flat),
             _gauge_metric("1T Over 1.5", "1a Mitad +1.5 Goles", flat),
+            _gauge_metric("1T BTTS Si", "1ª Mitad Ambos Marcan", flat),
+            _gauge_metric("2T Over 0.5", "2ª Mitad +0.5 Goles", flat),
+            _gauge_metric("2T Over 1.5", "2ª Mitad +1.5 Goles", flat),
+            _gauge_metric("Mas goles en 2T", "Más Goles en 2ª Mitad", flat),
             _gauge_metric("Barcelona AH -1.5", "Handicap Barça -1.5", flat),
+            _gauge_metric("Barcelona AH -0.5", "Handicap Barça -0.5", flat),
         ],
         "Córners": [
             _gauge_metric("Corners Over 7.5", "+7.5 Córners Totales", flat, tot_corners),
             _gauge_metric("Corners Over 8.5", "+8.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Under 8.5", "-8.5 Córners Totales", flat, tot_corners),
             _gauge_metric("Corners Over 9.5", "+9.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Under 9.5", "-9.5 Córners Totales", flat, tot_corners),
             _gauge_metric("Corners Over 10.5", "+10.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Corners Under 10.5", "-10.5 Córners Totales", flat, tot_corners),
+            _gauge_metric("Barcelona Corners Over 3.5", "Barça +3.5 Córners", flat, barca_corners),
             _gauge_metric("Barcelona Corners Over 4.5", "Barça +4.5 Córners", flat, barca_corners),
             _gauge_metric("Barcelona Corners Over 5.5", "Barça +5.5 Córners", flat, barca_corners),
             _gauge_metric("Barcelona Corners Over 6.5", "Barça +6.5 Córners", flat, barca_corners),
+            _gauge_metric("Barcelona Corners Over 7.5", "Barça +7.5 Córners", flat, barca_corners),
+            _gauge_metric("Barcelona Corners Under 5.5", "Barça -5.5 Córners", flat, barca_corners),
             _gauge_metric(f"{rival_name} Corners Over 2.5", f"{rival_name} +2.5 Córners", flat, rival_corners),
+            _gauge_metric(f"{rival_name} Corners Over 3.5", f"{rival_name} +3.5 Córners", flat, rival_corners),
+            _gauge_metric(f"{rival_name} Corners Over 4.5", f"{rival_name} +4.5 Córners", flat, rival_corners),
+            _gauge_metric(f"{rival_name} Corners Under 4.5", f"{rival_name} -4.5 Córners", flat, rival_corners),
+            _gauge_metric("1T Corners Over 3.5", "1ª Mitad +3.5 Córners", flat),
+            _gauge_metric("1T Corners Over 4.5", "1ª Mitad +4.5 Córners", flat),
+            _gauge_metric("1T Barcelona Corners Over 2.5", "1ª Mitad Barça +2.5 Córners", flat),
             _gauge_metric(barca_corners_win_key, "Barça Más Córners", flat),
+            _gauge_metric(rival_corners_win_key, f"{rival_name} Más Córners", flat),
+            _gauge_metric("Barcelona Corners AH -1.5", "Barça Córners -1.5", flat),
+            _gauge_metric("Barcelona Corners AH -2.5", "Barça Córners -2.5", flat),
         ],
         "Tiros y Tarjetas": [
+            _gauge_metric("Penalti en el Partido", "Habrá Penalti (+0.5)", flat),
+            _gauge_metric("Penalti a Favor Barcelona", "Penalti a Favor Barça", flat),
+            _gauge_metric(f"Penalti a Favor {rival_name}", f"Penalti a Favor {rival_name}", flat),
+            _gauge_metric("Tarjeta Roja en el Partido", "Habrá Tarjeta Roja (+0.5)", flat),
+            _gauge_metric("Tarjeta Roja Barcelona", "Tarjeta Roja Barça", flat),
+            _gauge_metric(f"Tarjeta Roja {rival_name}", f"Tarjeta Roja {rival_name}", flat),
+            _gauge_metric("Tarjetas Totales Over 3.5", "+3.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Tarjetas Totales Over 4.5", "+4.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Tarjetas Totales Under 4.5", "-4.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Tarjetas Totales Over 5.5", "+5.5 Tarjetas Totales", flat, tot_cards),
+            _gauge_metric("Barcelona Tarjetas Over 1.5", "Barça +1.5 Tarjetas", flat, barca_cards),
+            _gauge_metric("Barcelona Tarjetas Under 1.5", "Barça -1.5 Tarjetas", flat, barca_cards),
+            _gauge_metric(f"{rival_name} Tarjetas Over 2.5", f"{rival_name} +2.5 Tarjetas", flat, rival_cards),
+            _gauge_metric(f"{rival_name} Tarjetas Under 2.5", f"{rival_name} -2.5 Tarjetas", flat, rival_cards),
+            _gauge_metric("Ambos Equipos +1.5 Tarjetas", "Ambos +1.5 Tarjetas", flat),
+            _gauge_metric("Barcelona Mas Tarjetas", "Barça Más Tarjetas", flat, barca_cards),
+            _gauge_metric(f"{rival_name} Mas Tarjetas", f"{rival_name} Más Tarjetas", flat, rival_cards),
+            _gauge_metric("Tiros Totales Over 22.5", "+22.5 Tiros Totales", flat, tot_shots),
+            _gauge_metric("Tiros Totales Over 24.5", "+24.5 Tiros Totales", flat, tot_shots),
+            _gauge_metric("Tiros Totales Over 26.5", "+26.5 Tiros Totales", flat, tot_shots),
+            _gauge_metric("Barcelona Tiros Over 13.5", "Barça +13.5 Tiros", flat, barca_shots),
+            _gauge_metric("Barcelona Tiros Over 15.5", "Barça +15.5 Tiros", flat, barca_shots),
+            _gauge_metric(f"{rival_name} Tiros Over 7.5", f"{rival_name} +7.5 Tiros", flat, rival_shots),
+            _gauge_metric(f"{rival_name} Tiros Over 9.5", f"{rival_name} +9.5 Tiros", flat, rival_shots),
+            _gauge_metric("Tiros a Puerta Totales Over 7.5", "+7.5 Tiros a Puerta Totales", flat, tot_sot),
+            _gauge_metric("Tiros a Puerta Totales Over 8.5", "+8.5 Tiros a Puerta Totales", flat, tot_sot),
+            _gauge_metric("Tiros a Puerta Totales Over 9.5", "+9.5 Tiros a Puerta Totales", flat, tot_sot),
             _gauge_metric("Barcelona Tiros a Puerta Over 4.5", "Barça +4.5 Tiros a Puerta", flat, barca_sot),
             _gauge_metric("Barcelona Tiros a Puerta Over 5.5", "Barça +5.5 Tiros a Puerta", flat, barca_sot),
             _gauge_metric("Barcelona Tiros a Puerta Over 6.5", "Barça +6.5 Tiros a Puerta", flat, barca_sot),
-            _gauge_metric("Tarjetas Totales Over 3.5", "+3.5 Tarjetas Totales", flat, tot_cards),
-            _gauge_metric("Tarjetas Totales Over 4.5", "+4.5 Tarjetas Totales", flat, tot_cards),
-            _gauge_metric("Tarjetas Totales Over 5.5", "+5.5 Tarjetas Totales", flat, tot_cards),
-            _gauge_metric("Barcelona Tarjetas Over 1.5", "Barça +1.5 Tarjetas", flat, barca_cards),
-            _gauge_metric(f"{rival_name} Tarjetas Over 2.5", f"{rival_name} +2.5 Tarjetas", flat, rival_cards),
+            _gauge_metric(f"{rival_name} Tiros a Puerta Over 2.5", f"{rival_name} +2.5 Tiros a Puerta", flat, rival_sot),
+            _gauge_metric(f"{rival_name} Tiros a Puerta Over 3.5", f"{rival_name} +3.5 Tiros a Puerta", flat, rival_sot),
+            _gauge_metric(f"{rival_name} Tiros a Puerta Over 4.5", f"{rival_name} +4.5 Tiros a Puerta", flat, rival_sot),
+            _gauge_metric("Barcelona Mas Tiros a Puerta", "Barça Más Tiros a Puerta", flat),
             *_central_foul_metrics(resultados.get("fouls", []), rival_name),
         ],
         "Faltas": _build_fouls_tab_metrics(resultados.get("fouls", []), rival_name),

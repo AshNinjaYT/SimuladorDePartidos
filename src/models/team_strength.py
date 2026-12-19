@@ -40,6 +40,10 @@ class MatchExpectations:
     away_shots_conceded_factor: float
     home_matches_used: int
     away_matches_used: int
+    red_cards_home: float = 0.10
+    red_cards_away: float = 0.12
+    penalties_home: float = 0.16
+    penalties_away: float = 0.12
 
 
 def _weighted_mean(values: np.ndarray, weights: np.ndarray, fallback: float) -> float:
