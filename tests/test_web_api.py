@@ -213,6 +213,20 @@ def test_api_played_match_stats() -> None:
     assert len(d["events"]) >= 1
 
 
+def test_api_scout_analysis() -> None:
+    resp = client.get("/api/scout-analysis?rival_id=Real%20Madrid&barca_local=true")
+    assert resp.status_code == 200
+    d = resp.json()
+    assert d["home_team"] == "Barcelona"
+    assert d["away_team"] == "Real Madrid"
+    assert len(d["home_history"]) >= 10
+    assert len(d["away_history"]) >= 10
+    assert len(d["standings"]["all"]) >= 18
+    assert len(d["team_rankings"]["home"]["attack"]) >= 5
+    sample_row = d["home_history"][0]
+    assert "shots_for" in sample_row and "corners_for" in sample_row and "fouls_for" in sample_row
+
+
 def test_injuries_exclusion_and_live_ttl(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone
     from src.scrapers.cache_manager import CacheManager

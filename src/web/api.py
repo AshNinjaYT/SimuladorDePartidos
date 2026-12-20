@@ -677,6 +677,47 @@ def get_match_stats(
     return _fetch_played_match_stats(event_id, competition_slug, cache)
 
 
+@app.get("/api/scout-analysis")
+def get_scout_analysis(
+    rival_id: str = Query(..., min_length=2),
+    barca_local: bool = Query(True),
+) -> dict[str, Any]:
+    from src.analytics.scout_analysis import build_scout_analysis
+
+    cache = CacheManager()
+    fd_client = FootballDataClient(cache=cache)
+    matches_df, _ = fd_client.fetch_seasons(
+        [config.PREVIOUS_TEMPORADA, config.DEFAULT_TEMPORADA],
+        competicion=config.DEFAULT_COMPETICION,
+    )
+
+    cached_logos = cache.load_json("scout_team_logos_v1", ttl_hours=24.0, allow_stale=False)
+    team_logos: dict[str, str] = (
+        dict(cached_logos.data)
+        if cached_logos.is_hit and isinstance(cached_logos.data, dict)
+        else {}
+    )
+    if not team_logos and not matches_df.empty:
+        ps_client = PlayerStatsClient(cache=cache)
+        all_teams = sorted({str(t) for t in matches_df["HomeTeam"].unique()} | {str(t) for t in matches_df["AwayTeam"].unique()})
+        for name in all_teams:
+            try:
+                _, logo = ps_client.get_espn_team_id_and_logo(name)
+                if logo:
+                    team_logos[name] = logo
+            except Exception:
+                continue
+        if team_logos:
+            cache.save_json("scout_team_logos_v1", team_logos)
+
+    return build_scout_analysis(
+        matches_df=matches_df,
+        rival=rival_id,
+        barca_local=barca_local,
+        team_logos=team_logos,
+    )
+
+
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     cache = CacheManager()

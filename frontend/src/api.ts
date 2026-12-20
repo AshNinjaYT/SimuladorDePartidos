@@ -108,6 +108,82 @@ export type PlayedMatchStats = {
   stats: PlayedMatchStatRow[]
   events: PlayedMatchEvent[]
 }
+export type ScoutHistoryMatch = {
+  date: string
+  date_iso: string
+  season: string
+  opponent: string
+  opponent_short: string
+  opponent_logo: string
+  is_home: boolean
+  score: string
+  result: 'W' | 'D' | 'L'
+  goals_for: number
+  goals_against: number
+  ht_goals_for: number
+  ht_goals_against: number
+  h2_goals_for: number
+  h2_goals_against: number
+  shots_for: number
+  shots_against: number
+  sot_for: number
+  sot_against: number
+  corners_for: number
+  corners_against: number
+  fouls_for: number
+  fouls_against: number
+  yellows_for: number
+  yellows_against: number
+  reds_for: number
+  reds_against: number
+  cards_for: number
+  cards_against: number
+}
+export type ScoutH2HMatch = ScoutHistoryMatch & {
+  match_home: string
+  match_away: string
+  match_home_score: number
+  match_away_score: number
+  winner: 'home' | 'away' | 'draw'
+}
+export type StandingsRow = {
+  rank: number
+  team: string
+  logo_url: string
+  pj: number
+  g: number
+  e: number
+  p: number
+  gf: number
+  gc: number
+  dg: number
+  pts: number
+  form: ('W' | 'D' | 'L')[]
+}
+export type TeamRankMetric = {
+  label: string
+  avg: number
+  rank: number
+  total_teams: number
+}
+export type ScoutAnalysisData = {
+  home_team: string
+  away_team: string
+  home_logo: string
+  away_logo: string
+  home_history: ScoutHistoryMatch[]
+  away_history: ScoutHistoryMatch[]
+  h2h: ScoutH2HMatch[]
+  standings: {
+    all: StandingsRow[]
+    home: StandingsRow[]
+    away: StandingsRow[]
+  }
+  team_rankings: {
+    home: { attack: TeamRankMetric[]; defense: TeamRankMetric[] }
+    away: { attack: TeamRankMetric[]; defense: TeamRankMetric[] }
+  }
+}
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Obj : {}
@@ -243,6 +319,43 @@ export function parsePlayedMatchStats(value: unknown): PlayedMatchStats {
         text: text(e.text),
       }
     }),
+  }
+}
+export function parseScoutAnalysis(value: unknown): ScoutAnalysisData {
+  const s = object(value)
+  const st = object(s.standings)
+  const rk = object(s.team_rankings)
+  const parseRankList = (arrRaw: unknown): TeamRankMetric[] =>
+    array(arrRaw).map(x => {
+      const o = object(x)
+      return {
+        label: text(o.label),
+        avg: number(o.avg) ?? 0,
+        rank: number(o.rank) ?? 0,
+        total_teams: number(o.total_teams) ?? 20,
+      }
+    })
+  const parseSide = (sideRaw: unknown) => {
+    const o = object(sideRaw)
+    return { attack: parseRankList(o.attack), defense: parseRankList(o.defense) }
+  }
+  return {
+    home_team: text(s.home_team),
+    away_team: text(s.away_team),
+    home_logo: text(s.home_logo),
+    away_logo: text(s.away_logo),
+    home_history: array(s.home_history) as ScoutHistoryMatch[],
+    away_history: array(s.away_history) as ScoutHistoryMatch[],
+    h2h: array(s.h2h) as ScoutH2HMatch[],
+    standings: {
+      all: array(st.all) as StandingsRow[],
+      home: array(st.home) as StandingsRow[],
+      away: array(st.away) as StandingsRow[],
+    },
+    team_rankings: {
+      home: parseSide(rk.home),
+      away: parseSide(rk.away),
+    },
   }
 }
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
