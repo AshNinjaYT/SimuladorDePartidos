@@ -27,6 +27,7 @@ class PlayerSimResult:
     jersey: str = ""
     headshot_url: str = ""
     athlete_id: str = ""
+    fouls: np.ndarray | None = None
 
 
 @dataclass
@@ -46,6 +47,26 @@ _ROLE_PRIORS: dict[str, tuple[float, float, float, float, float]] = {
     "DEF": (0.03, 0.05, 0.35, 0.11, 0.22),
     "GK": (0.00, 0.00, 0.00, 0.00, 0.04),
 }
+
+_ROLE_FOUL_PRIORS: dict[str, float] = {
+    "ST": 0.90,
+    "AM_W": 0.75,
+    "CM_DM": 1.25,
+    "DEF": 1.05,
+    "GK": 0.04,
+}
+
+
+def effective_player_fouls_per_90(player: PlayerStats, tactical_role: str = "") -> float:
+    """Return Bayesian-shrunk fouls_per_90 with positional prior."""
+    bucket = _classify_role_prior(player.position, tactical_role)
+    p_fl = _ROLE_FOUL_PRIORS[bucket]
+    if bucket == "GK":
+        return max(0.02, float(getattr(player, "fouls_per_90", 0.0)) or p_fl)
+    mins = max(0.0, float(getattr(player, "minutes", 0.0)))
+    weight = min(1.0, mins / 450.0)
+    obs = max(0.0, float(getattr(player, "fouls_per_90", 0.0)))
+    return weight * obs + (1.0 - weight) * p_fl
 
 
 def _classify_role_prior(position: str, tactical_role: str = "") -> str:
@@ -116,6 +137,7 @@ def simulate_team_players_vectorized(
     seed: int | None = config.DEFAULT_SEED,
     residual_share: float = 0.06,
     tactical_roles: dict[str, str] | None = None,
+    team_fouls_sim: np.ndarray | None = None,
 ) -> TeamPlayersSimResult:
     """Simulate player goals, SOT, and total shots conditioned on team totals via Multinomial.
 
@@ -141,6 +163,7 @@ def simulate_team_players_vectorized(
     min_fracs = np.array([max(0.0, m / 90.0) for _, m, _ in roster], dtype=float)
     roles_map = tactical_roles or {}
     eff_rates = [effective_player_rates(p, roles_map.get(p.name, "")) for p, _, _ in roster]
+    eff_fouls = [effective_player_fouls_per_90(p, roles_map.get(p.name, "")) for p, _, _ in roster]
 
     # 1. Multinomial goals conditioned on team_goals_sim
     goal_weights = np.array(
@@ -183,6 +206,16 @@ def simulate_team_players_vectorized(
     assist_pvals = _normalized_pvals(assist_weights, is_gk, residual_share=0.06)
     assist_draws = rng.multinomial(assisted_goals, assist_pvals)
 
+    # 3c. Multinomial Fouls conditioned on team_fouls_sim (if provided)
+    foul_draws: np.ndarray | None = None
+    if team_fouls_sim is not None:
+        foul_weights = np.array(
+            [rf * mf for rf, mf in zip(eff_fouls, min_fracs)],
+            dtype=float,
+        )
+        foul_pvals = _normalized_pvals(foul_weights, is_gk, residual_share=0.04)
+        foul_draws = rng.multinomial(team_fouls_sim, foul_pvals)
+
     # 4. Assemble per-player arrays
     results: list[PlayerSimResult] = []
     for idx, (p, min_esp, is_starter) in enumerate(roster):
@@ -205,6 +238,11 @@ def simulate_team_players_vectorized(
         lam_cards = max(0.0, r_yc * min_frac * referee_factor)
         p_cards = rng.poisson(lam_cards, size=n_sim)
         p_assists = np.minimum(assist_draws[:, idx], np.maximum(0, team_goals_sim - p_goals))
+        if foul_draws is not None:
+            p_fouls = foul_draws[:, idx]
+        else:
+            lam_fouls = max(0.0, eff_fouls[idx] * min_frac * referee_factor)
+            p_fouls = rng.poisson(lam_fouls, size=n_sim)
 
         results.append(
             PlayerSimResult(
@@ -221,6 +259,7 @@ def simulate_team_players_vectorized(
                 jersey=p.jersey,
                 headshot_url=p.headshot_url,
                 athlete_id=p.athlete_id,
+                fouls=p_fouls,
             )
         )
 

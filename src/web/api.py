@@ -235,6 +235,7 @@ def _player_contract_payload(
         "+0.5 Tiros Puerta": _metric("+0.5 Tiros Puerta", row.sot_over_0_5_prob, row.sot_over_0_5_odds),
         "+1.5 Tiros Puerta": _metric("+1.5 Tiros Puerta", row.sot_over_1_5_prob, row.sot_over_1_5_odds),
         "+1.5 Tiros": _metric("+1.5 Tiros", row.shots_over_1_5_prob),
+        "+0.5 Faltas": _metric("+0.5 Faltas", row.foul_over_0_5_prob, row.foul_over_0_5_odds),
         "+0.5 Tarjeta": _metric("+0.5 Tarjeta", row.card_over_0_5_prob, row.card_over_0_5_odds),
     }
     return {

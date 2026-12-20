@@ -88,6 +88,7 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
         "+0.5 Tiros Puerta",
         "+1.5 Tiros Puerta",
         "+1.5 Tiros",
+        "+0.5 Faltas",
         "+0.5 Tarjeta",
     }
     gk_required_markets = {
@@ -107,6 +108,11 @@ def test_api_simulate_contract_and_manual_bajas() -> None:
             assert player["mercados"]["+1.5 Paradas"]["probabilidad"] > 0.0
         else:
             assert required_markets.issubset(set(player["mercados"].keys()))
+    assert any(
+        (p["mercados"].get("+0.5 Faltas", {}).get("probabilidad") or 0.0) > 0.0
+        for p in barca_titulares + rival_titulares
+        if p["posicion"] != "GK"
+    )
 
     for player in barca_titulares:
         assert "Pedri" not in player["nombre"]

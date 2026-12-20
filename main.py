@@ -258,6 +258,7 @@ def simular_partido(
     barca_goals_sim = match_sim.goals_ft_home if barca_es_local else match_sim.goals_ft_away
     barca_sot_sim = match_sim.sot_home if barca_es_local else match_sim.sot_away
     barca_shots_sim = match_sim.shots_home if barca_es_local else match_sim.shots_away
+    barca_fouls_sim = match_sim.fouls_home if barca_es_local else match_sim.fouls_away
     rival_conceded_factor = (
         expectations.away_shots_conceded_factor
         if barca_es_local
@@ -275,6 +276,7 @@ def simular_partido(
         referee_factor=referee_factor,
         seed=seed,
         tactical_roles=barca_roles,
+        team_fouls_sim=barca_fouls_sim,
     )
 
     rival_players_sim = None
@@ -284,6 +286,7 @@ def simular_partido(
         rival_goals_sim = match_sim.goals_ft_away if barca_es_local else match_sim.goals_ft_home
         rival_sot_sim = match_sim.sot_away if barca_es_local else match_sim.sot_home
         rival_shots_sim = match_sim.shots_away if barca_es_local else match_sim.shots_home
+        rival_fouls_sim = match_sim.fouls_away if barca_es_local else match_sim.fouls_home
         barca_conceded_factor = (
             expectations.home_shots_conceded_factor
             if barca_es_local
@@ -301,6 +304,7 @@ def simular_partido(
             referee_factor=referee_factor,
             seed=(seed + 1) if seed is not None else None,
             tactical_roles=rival_roles,
+            team_fouls_sim=rival_fouls_sim,
         )
 
     resultados = compute_all_markets(

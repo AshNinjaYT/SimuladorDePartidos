@@ -51,6 +51,10 @@ class PlayerMarketRow:
     assist_over_0_5_odds: float | None
     goal_or_assist_prob: float = 0.0
     goal_or_assist_odds: float | None = None
+    foul_over_0_5_prob: float = 0.0
+    foul_over_0_5_odds: float | None = None
+    foul_over_1_5_prob: float = 0.0
+    foul_over_1_5_odds: float | None = None
     jersey: str = ""
     headshot_url: str = ""
     athlete_id: str = ""
@@ -96,6 +100,8 @@ def _aggregate_player(p: PlayerSimResult) -> PlayerMarketRow:
     p_card = _prob(p.cards >= 1)
     p_ast = _prob(p.assists >= 1)
     p_ga = _prob((p.goals >= 1) | (p.assists >= 1))
+    p_f05 = _prob(p.fouls >= 1) if getattr(p, "fouls", None) is not None else 0.0
+    p_f15 = _prob(p.fouls >= 2) if getattr(p, "fouls", None) is not None else 0.0
     return PlayerMarketRow(
         name=p.name,
         team=p.team,
@@ -120,6 +126,10 @@ def _aggregate_player(p: PlayerSimResult) -> PlayerMarketRow:
         assist_over_0_5_odds=_fair_odds(p_ast),
         goal_or_assist_prob=p_ga,
         goal_or_assist_odds=_fair_odds(p_ga),
+        foul_over_0_5_prob=p_f05,
+        foul_over_0_5_odds=_fair_odds(p_f05),
+        foul_over_1_5_prob=p_f15,
+        foul_over_1_5_odds=_fair_odds(p_f15),
         jersey=p.jersey,
         headshot_url=p.headshot_url,
         athlete_id=p.athlete_id,
@@ -434,6 +444,7 @@ def compute_all_markets(
         flat_probs[f"{pr.name} Tarjeta +0.5"] = pr.card_over_0_5_prob
         flat_probs[f"{pr.name} Asistencia +0.5"] = pr.assist_over_0_5_prob
         flat_probs[f"{pr.name} Gol o Asistencia"] = pr.goal_or_assist_prob
+        flat_probs[f"{pr.name} Falta +0.5"] = pr.foul_over_0_5_prob
 
     # Score matrix 0..4 x 0..4 and count histograms for visualization
     score_matrix = np.zeros((5, 5), dtype=float)
