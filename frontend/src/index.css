@@ -12,7 +12,14 @@
   a { color: inherit; text-decoration: none; }
   h1, h2, h3, p { margin: 0; }
 }
-:root { --muted: #A1A1AA; --border: #262626; --green: #22C55E; }
+:root { color-scheme: dark; --muted: #A1A1AA; --border: #262626; --green: #22C55E; }
+* { scrollbar-width: thin; scrollbar-color: #2E323A transparent; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #2E323A; border-radius: 999px; }
+*::-webkit-scrollbar-thumb:hover { background: #4B5563; }
+*::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+*::-webkit-scrollbar-corner { background: transparent; }
 .app-shell * { min-width: 0; }
 .site-header { max-width: 1320px; margin: auto; min-height: 77px; padding: 15px 20px; display: flex; align-items: center; gap: 32px; border-bottom: 1px solid var(--border); }
 .brand { display: flex; gap: 0; align-items: center; font-size: 23px; font-weight: 750; letter-spacing: -1.1px; white-space: nowrap; }.brand > span:last-child { font-weight: 400; color: var(--muted); }.brand-symbol { display: flex; align-items: center; gap: 3px; transform: skew(-12deg); margin-right: 11px; }.brand-symbol i { width: 4px; height: 16px; background: var(--green); border-radius: 1px; }.brand-symbol i:nth-child(2) { height: 25px; }.brand-symbol i:nth-child(3) { height: 21px; }.brand-symbol i:nth-child(4) { height: 12px; }
@@ -481,7 +488,13 @@ html { background: var(--sp-bg); }
 .sp-builder-head p { font-size: 11px; color: #E4E4E7; font-weight: 600; margin-top: 4px; }
 .sp-builder-group { display: flex; flex-direction: column; gap: 8px; }
 .sp-builder-group > span { font-size: 10px; color: var(--sp-muted); }
-.sp-market-pills, .sp-line-pills { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+.sp-market-pills, .sp-line-pills { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: rgba(196, 248, 42, 0.35) rgba(255, 255, 255, 0.04); }
+.sp-market-pills::-webkit-scrollbar, .sp-line-pills::-webkit-scrollbar { height: 5px; }
+.sp-market-pills::-webkit-scrollbar-track, .sp-line-pills::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.04); border-radius: 999px; margin: 0 2px; }
+.sp-market-pills::-webkit-scrollbar-thumb, .sp-line-pills::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; transition: background .15s; }
+.sp-market-pills:hover::-webkit-scrollbar-thumb, .sp-line-pills:hover::-webkit-scrollbar-thumb { background: rgba(196, 248, 42, 0.45); }
+.sp-market-pills::-webkit-scrollbar-thumb:hover, .sp-line-pills::-webkit-scrollbar-thumb:hover { background: var(--sp-lime); }
+.sp-market-pills::-webkit-scrollbar-button, .sp-line-pills::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .sp-market-pills button, .sp-line-pills button { flex-shrink: 0; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--sp-border); background: var(--sp-elevated); color: #D4D4D8; font-size: 11px; font-weight: 500; }
 .sp-market-pills button:hover, .sp-line-pills button:hover { border-color: #4B5563; color: #FFFFFF; }
 .sp-market-pills button.active, .sp-line-pills button.active { border-color: var(--sp-lime); background: var(--sp-lime-soft); color: #FFFFFF; font-weight: 700; }
