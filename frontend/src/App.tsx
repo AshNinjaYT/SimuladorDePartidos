@@ -229,6 +229,7 @@ export default function App() {
   const nextMatchRowRef = useRef<HTMLButtonElement | null>(null)
   const [activeEventId, setActiveEventId] = useState<string | null>(null)
   const [activeCompSlug, setActiveCompSlug] = useState<string>('esp.1')
+  const [customMatch, setCustomMatch] = useState(false)
   const [data, setData] = useState<Simulation | null>(null)
   const [opponent, setOpponent] = useState('')
   const [venue, setVenue] = useState('local')
@@ -295,12 +296,14 @@ export default function App() {
         setPlayedCompSlug(old => old || latestPlayed.competition_slug)
       }
       if (next) {
+        setCustomMatch(false)
         setOpponent(next.rival_name)
         setVenue(next.barca_es_local ? 'local' : 'visitante')
         setActiveEventId(next.event_id)
         setActiveCompSlug(next.competition_slug)
         restoreMatchOrClear(next.rival_name, next.barca_es_local, next.event_id)
       } else {
+        setCustomMatch(true)
         setOpponent(old => metaRes.equipos.some(t => t.id === old && t.id !== metaRes.barca_id) ? old : metaRes.equipos.find(t => t.id !== metaRes.barca_id)?.id || '')
       }
     }).catch(e => { if (current === connectGeneration.current) setError(e instanceof Error ? e.message : 'No se pudo conectar con la API.') })
@@ -538,6 +541,7 @@ export default function App() {
   }
   const selectScheduleMatch = (m: ScheduleMatch) => {
     setSchedDrawerOpen(false)
+    setCustomMatch(false)
     setOpponent(m.rival_name)
     setVenue(m.barca_es_local ? 'local' : 'visitante')
     setActiveEventId(m.event_id)
@@ -550,6 +554,22 @@ export default function App() {
     setToast(restored
       ? `Última simulación guardada restaurada (${m.home_team} vs ${m.away_team}). Pulsa Simular para recalcular.`
       : `Partido seleccionado: ${m.home_team} vs ${m.away_team}. Pulsa Simular cuando estés listo.`)
+  }
+  const openCustomMatch = () => {
+    setCustomMatch(true)
+    setActiveEventId(null)
+    setActiveCompSlug('esp.1')
+    const fallbackOpp = opponent || meta?.equipos.find(t => t.id !== meta.barca_id)?.id || ''
+    if (fallbackOpp && fallbackOpp !== opponent) setOpponent(fallbackOpp)
+    if (fallbackOpp) restoreMatchOrClear(fallbackOpp, venue === 'local', null)
+  }
+  const exitCustomMatch = () => {
+    const next = schedule?.next_match
+    if (next) {
+      selectScheduleMatch(next)
+    } else {
+      setCustomMatch(false)
+    }
   }
   const searchResults = search ? allSearchableMembers.filter(m => m.player.nombre.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')) && !manual.some(b => playerKey(b.team, b.player) === playerKey(m.team, m.player)) && !unavailable(m)) : []
   const benchTeam = data ? bench === 'barca' ? data.barca : data.rival : undefined
@@ -810,10 +830,18 @@ export default function App() {
         {workspace === 'simular' && (
           <>
             <div className="controls card">
-              <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
-              <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+              {customMatch && (
+                <>
+                  <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+                  <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+                </>
+              )}
               <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => setIterations(e.target.value)}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M'], ...(meta?.gpu_available ? [[2000000, '2M']] : [])].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
-              <div className="control-actions"><button type="button" className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button type="button" className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
+              <div className="control-actions">
+                <button type="button" className="button secondary" disabled={loading || connecting} onClick={customMatch ? exitCustomMatch : openCustomMatch}>{customMatch ? 'Volver al partido' : 'Partido personalizado'}</button>
+                <button type="button" className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button>
+                <button type="button" className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button>
+              </div>
             </div>
             <div className="scoreboard sp-match-header card" aria-busy={loading}>
               <div className="match-context">
@@ -833,16 +861,26 @@ export default function App() {
 
         {workspace === 'analizar' && (
           <>
-            <div className="controls card sp-analyze-controls">
-              <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
-              <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
-            </div>
+            {customMatch && (
+              <div className="controls card sp-analyze-controls">
+                <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+                <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+                <div className="control-actions"><button type="button" className="button secondary" onClick={exitCustomMatch}>Volver al partido</button></div>
+              </div>
+            )}
             <div className="sp-analyze-banner card">
-              <div className="sp-ab-meta">
-                <span>{(activeScheduleObj?.competition_name || 'LALIGA').toUpperCase()}</span>
-                {activeScheduleObj?.round_label && <><span>·</span><span>{activeScheduleObj.round_label}</span></>}
-                {activeScheduleObj?.date_iso && <><span>·</span><span>{formatMadridDate(activeScheduleObj.date_iso)}</span></>}
-                {activeScheduleObj?.venue && <><span>·</span><span>{activeScheduleObj.venue}</span></>}
+              <div className="sp-ab-meta-row">
+                <div className="sp-ab-meta">
+                  <span>{(activeScheduleObj?.competition_name || (customMatch ? 'PARTIDO PERSONALIZADO' : 'LALIGA')).toUpperCase()}</span>
+                  {activeScheduleObj?.round_label && <><span>·</span><span>{activeScheduleObj.round_label}</span></>}
+                  {activeScheduleObj?.date_iso && <><span>·</span><span>{formatMadridDate(activeScheduleObj.date_iso)}</span></>}
+                  {activeScheduleObj?.venue && <><span>·</span><span>{activeScheduleObj.venue}</span></>}
+                </div>
+                {!customMatch && (
+                  <button type="button" className="button secondary sp-custom-toggle" onClick={openCustomMatch}>
+                    Partido personalizado
+                  </button>
+                )}
               </div>
               <div className="sp-ab-teams">
                 <div className="sp-ab-side home">
