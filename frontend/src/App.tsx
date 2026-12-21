@@ -807,41 +807,75 @@ export default function App() {
       )}
 
       <section className="top-section">
-        <div className="controls card">
-          <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
-          <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
-          <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => setIterations(e.target.value)}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M'], ...(meta?.gpu_available ? [[2000000, '2M']] : [])].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
-          <div className="control-actions"><button type="button" className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button type="button" className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
-        </div>
-        <div className="scoreboard sp-match-header card" aria-busy={loading}>
-          <div className="match-context">
-            <span>{(data?.competition_name || activeScheduleObj?.competition_name || 'LALIGA').toUpperCase()}</span>
-            <span>·</span>
-            <span>{activeScheduleObj?.round_label || (data?.match_status === 'played' ? 'OUT-OF-SAMPLE' : 'ANÁLISIS DEL PARTIDO')}</span>
-            {activeScheduleObj?.date_iso && <><span>·</span><span>{formatMadridDate(activeScheduleObj.date_iso)}</span></>}
-            {activeScheduleObj?.venue && <><span>·</span><span>{activeScheduleObj.venue}</span></>}
-          </div>
-          <div className="score-main"><div className="team"><Logo team={displayHome} /><div><h2>{displayHome.nombre}</h2><p>Local <b>·</b> {displayHome.formacion || 'Esperando XI'}</p></div></div><div className="score"><span>{data ? 'xG SIMULADO' : 'LISTO PARA SIMULAR'}</span><strong>{data ? <>{fmt(data.xg.local, 2)}<i>–</i>{fmt(data.xg.visitante, 2)}</> : <>—<i>vs</i>—</>}</strong><small>{data ? 'Goles esperados (Monte Carlo)' : 'Pulsa Simular para calcular cuotas'}</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{displayAway.nombre}</h2><p>Visitante <b>·</b> {displayAway.formacion || 'Esperando XI'}</p></div><Logo team={displayAway} /></div></div>
-          <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
-          <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
-          <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} source={data?.alineacion_fuente} /><button type="button" className={`ref-chip-btn ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`} disabled={!data?.arbitro} onClick={() => setRefModalOpen(true)}><i />{data?.arbitro_estado === 'confirmado' && data.arbitro ? `Árbitro: ${data.arbitro.nombre} · ${data.arbitro.perfil} (${data.arbitro.impacto_tarjetas_pct >= 0 ? '+' : ''}${data.arbitro.impacto_tarjetas_pct.toFixed(1)}% tarj.)` : 'Árbitro: Sin confirmar · Impacto neutro (0%)'}<Icon name="info" size={12} /></button><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Motor y ajuste dinámico del XI</strong><p>Dispositivo: <b>{data?.compute_backend || meta?.compute_backend || 'CPU (NumPy)'}</b></p>{data?.xi_impact && <ul><li>FC Barcelona XI: Ataque {data.xi_impact.barca.attack_pct >= 0 ? '+' : ''}{data.xi_impact.barca.attack_pct.toFixed(1)}% · Defensa {data.xi_impact.barca.defense_pct >= 0 ? '+' : ''}{data.xi_impact.barca.defense_pct.toFixed(1)}% · Tiros {data.xi_impact.barca.shots_pct >= 0 ? '+' : ''}{data.xi_impact.barca.shots_pct.toFixed(1)}% · Tarjetas {data.xi_impact.barca.cards_pct >= 0 ? '+' : ''}{data.xi_impact.barca.cards_pct.toFixed(1)}%</li><li>{data.rival.nombre} XI: Ataque {data.xi_impact.rival.attack_pct >= 0 ? '+' : ''}{data.xi_impact.rival.attack_pct.toFixed(1)}% · Defensa {data.xi_impact.rival.defense_pct >= 0 ? '+' : ''}{data.xi_impact.rival.defense_pct.toFixed(1)}% · Tiros {data.xi_impact.rival.shots_pct >= 0 ? '+' : ''}{data.xi_impact.rival.shots_pct.toFixed(1)}% · Tarjetas {data.xi_impact.rival.cards_pct >= 0 ? '+' : ''}{data.xi_impact.rival.cards_pct.toFixed(1)}%</li></ul>}<strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
-          {workspace === 'analizar' && (
-            <nav className="sp-subtabs" role="tablist" aria-label="Secciones de análisis">
-              {analyzeTabs.map(sec => (
-                <button
-                  key={sec}
-                  type="button"
-                  role="tab"
-                  aria-selected={analyzeTab === sec}
-                  className={analyzeTab === sec ? 'active' : ''}
-                  onClick={() => setAnalyzeTab(sec)}
-                >
-                  {sec}
-                </button>
-              ))}
-            </nav>
-          )}
-        </div>
+        {workspace === 'simular' && (
+          <>
+            <div className="controls card">
+              <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta || loading} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+              <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} disabled={loading} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+              <label className="simulation-control"><span>Simulaciones</span><select disabled={loading} value={iterations} onChange={e => setIterations(e.target.value)}>{[[100000, '100k'], [250000, '250k'], [500000, '500k'], [1000000, '1M'], ...(meta?.gpu_available ? [[2000000, '2M']] : [])].map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+              <div className="control-actions"><button type="button" className="button secondary" disabled={loading || connecting} onClick={() => { simulateMatch({ forceRefresh: true }) }}><Icon name="refresh" />Actualizar</button><button type="button" className="button primary" disabled={!meta || !opponent || loading} onClick={simulate}><Icon name="play" size={14} />{loading ? 'Simulando…' : 'Simular'}</button></div>
+            </div>
+            <div className="scoreboard sp-match-header card" aria-busy={loading}>
+              <div className="match-context">
+                <span>{(data?.competition_name || activeScheduleObj?.competition_name || 'LALIGA').toUpperCase()}</span>
+                <span>·</span>
+                <span>{activeScheduleObj?.round_label || (data?.match_status === 'played' ? 'OUT-OF-SAMPLE' : 'ANÁLISIS DEL PARTIDO')}</span>
+                {activeScheduleObj?.date_iso && <><span>·</span><span>{formatMadridDate(activeScheduleObj.date_iso)}</span></>}
+                {activeScheduleObj?.venue && <><span>·</span><span>{activeScheduleObj.venue}</span></>}
+              </div>
+              <div className="score-main"><div className="team"><Logo team={displayHome} /><div><h2>{displayHome.nombre}</h2><p>Local <b>·</b> {displayHome.formacion || 'Esperando XI'}</p></div></div><div className="score"><span>{data ? 'xG SIMULADO' : 'LISTO PARA SIMULAR'}</span><strong>{data ? <>{fmt(data.xg.local, 2)}<i>–</i>{fmt(data.xg.visitante, 2)}</> : <>—<i>vs</i>—</>}</strong><small>{data ? 'Goles esperados (Monte Carlo)' : 'Pulsa Simular para calcular cuotas'}</small>{data?.match_status === 'played' && data.real_home_score != null && data.real_away_score != null && <div className="real-score-badge">Resultado final real: <strong>{data.real_home_score} – {data.real_away_score}</strong></div>}</div><div className="team away"><div><h2>{displayAway.nombre}</h2><p>Visitante <b>·</b> {displayAway.formacion || 'Esperando XI'}</p></div><Logo team={displayAway} /></div></div>
+              <div className="distribution-labels"><span><b>1</b> Local <strong>{fmt(data?.probabilidades.local)}{data?.probabilidades.local != null && '%'}</strong></span><span><b>X</b> Empate <strong>{fmt(data?.probabilidades.empate)}{data?.probabilidades.empate != null && '%'}</strong></span><span><b>2</b> Visitante <strong>{fmt(data?.probabilidades.visitante)}{data?.probabilidades.visitante != null && '%'}</strong></span></div>
+              <div className="distribution-track">{data && [data.probabilidades.local, data.probabilidades.empate, data.probabilidades.visitante].map((value, i) => <span key={i} style={{ width: `${value ?? 0}%` }} />)}</div>
+              <div className="score-footer"><div className="status-chips"><Status state={data?.alineacion_estado} source={data?.alineacion_fuente} /><button type="button" className={`ref-chip-btn ${data?.arbitro_estado === 'confirmado' ? 'confirmed' : ''}`} disabled={!data?.arbitro} onClick={() => setRefModalOpen(true)}><i />{data?.arbitro_estado === 'confirmado' && data.arbitro ? `Árbitro: ${data.arbitro.nombre} · ${data.arbitro.perfil} (${data.arbitro.impacto_tarjetas_pct >= 0 ? '+' : ''}${data.arbitro.impacto_tarjetas_pct.toFixed(1)}% tarj.)` : 'Árbitro: Sin confirmar · Impacto neutro (0%)'}<Icon name="info" size={12} /></button><span>{data?.simulaciones != null ? data.simulaciones.toLocaleString('es-ES') : '—'} sims · {fmt(data?.tiempo_ejecucion, 2)}s</span></div><details><summary>Detalle técnico</summary><div><strong>Motor y ajuste dinámico del XI</strong><p>Dispositivo: <b>{data?.compute_backend || meta?.compute_backend || 'CPU (NumPy)'}</b></p>{data?.xi_impact && <ul><li>FC Barcelona XI: Ataque {data.xi_impact.barca.attack_pct >= 0 ? '+' : ''}{data.xi_impact.barca.attack_pct.toFixed(1)}% · Defensa {data.xi_impact.barca.defense_pct >= 0 ? '+' : ''}{data.xi_impact.barca.defense_pct.toFixed(1)}% · Tiros {data.xi_impact.barca.shots_pct >= 0 ? '+' : ''}{data.xi_impact.barca.shots_pct.toFixed(1)}% · Tarjetas {data.xi_impact.barca.cards_pct >= 0 ? '+' : ''}{data.xi_impact.barca.cards_pct.toFixed(1)}%</li><li>{data.rival.nombre} XI: Ataque {data.xi_impact.rival.attack_pct >= 0 ? '+' : ''}{data.xi_impact.rival.attack_pct.toFixed(1)}% · Defensa {data.xi_impact.rival.defense_pct >= 0 ? '+' : ''}{data.xi_impact.rival.defense_pct.toFixed(1)}% · Tiros {data.xi_impact.rival.shots_pct >= 0 ? '+' : ''}{data.xi_impact.rival.shots_pct.toFixed(1)}% · Tarjetas {data.xi_impact.rival.cards_pct >= 0 ? '+' : ''}{data.xi_impact.rival.cards_pct.toFixed(1)}%</li></ul>}<strong>Fuentes recibidas del servidor</strong>{data?.fuentes.length ? <ul>{data.fuentes.map((source, i) => <li key={i}>{source}</li>)}</ul> : <p>El servidor aún no ha proporcionado fuentes.</p>}<p>Los estados de alineación, árbitro y tiempo de ejecución se muestran tal como los devuelve la API. Una probabilidad no garantiza un resultado.</p></div></details></div>
+            </div>
+          </>
+        )}
+
+        {workspace === 'analizar' && (
+          <>
+            <div className="controls card sp-analyze-controls">
+              <label className="rival-control"><span>Rival <small>(LaLiga)</small></span><div className="select-with-logo"><Logo team={meta?.equipos.find(t => t.id === opponent)} /><select disabled={!meta} value={opponent} onChange={e => { const nextOpp = e.target.value; setActiveEventId(null); setActiveCompSlug('esp.1'); setOpponent(nextOpp); restoreMatchOrClear(nextOpp, venue === 'local', null) }}><option value="" disabled>{connecting ? 'Cargando equipos…' : 'Selecciona un rival'}</option>{meta?.equipos.filter(t => t.id !== meta.barca_id).map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></div></label>
+              <div className="venue-control"><span className="control-label">Condición del Barça</span><div className="segmented">{['local', 'visitante'].map(v => <button key={v} className={venue === v ? 'active' : ''} onClick={() => { setActiveEventId(null); setVenue(v); restoreMatchOrClear(opponent, v === 'local', null) }}>{v === 'local' ? 'Local' : 'Visitante'}</button>)}</div></div>
+            </div>
+            <div className="sp-analyze-banner card">
+              <div className="sp-ab-meta">
+                <span>{(activeScheduleObj?.competition_name || 'LALIGA').toUpperCase()}</span>
+                {activeScheduleObj?.round_label && <><span>·</span><span>{activeScheduleObj.round_label}</span></>}
+                {activeScheduleObj?.date_iso && <><span>·</span><span>{formatMadridDate(activeScheduleObj.date_iso)}</span></>}
+                {activeScheduleObj?.venue && <><span>·</span><span>{activeScheduleObj.venue}</span></>}
+              </div>
+              <div className="sp-ab-teams">
+                <div className="sp-ab-side home">
+                  <strong>{displayHome.nombre}</strong>
+                  <Logo team={displayHome} />
+                </div>
+                <div className="sp-ab-center">
+                  {activeScheduleObj?.status === 'played' && activeScheduleObj.home_score != null && activeScheduleObj.away_score != null
+                    ? <strong>{activeScheduleObj.home_score} – {activeScheduleObj.away_score}</strong>
+                    : <span>vs</span>}
+                </div>
+                <div className="sp-ab-side away">
+                  <Logo team={displayAway} />
+                  <strong>{displayAway.nombre}</strong>
+                </div>
+              </div>
+              <nav className="sp-subtabs" role="tablist" aria-label="Secciones de análisis">
+                {analyzeTabs.map(sec => (
+                  <button
+                    key={sec}
+                    type="button"
+                    role="tab"
+                    aria-selected={analyzeTab === sec}
+                    className={analyzeTab === sec ? 'active' : ''}
+                    onClick={() => setAnalyzeTab(sec)}
+                  >
+                    {sec}
+                  </button>
+                ))}
+              </nav>
+            </div>
+          </>
+        )}
       </section>
 
       {workspace === 'analizar' && analyzeTab === 'Gráficas y Picks' && (
@@ -850,7 +884,6 @@ export default function App() {
           simData={data}
           loading={scoutLoading}
           onSavePick={addSavedPick}
-          onSimulateClick={simulate}
         />
       )}
 

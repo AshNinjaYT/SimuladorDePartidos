@@ -177,13 +177,11 @@ export function ScoutAnalyzePanel({
   simData,
   loading,
   onSavePick,
-  onSimulateClick,
 }: {
   scout: ScoutAnalysisData | null
   simData: Simulation | null
   loading: boolean
   onSavePick: (pick: SavedPick) => void
-  onSimulateClick: () => void
 }) {
   const [marketKey, setMarketKey] = useState<string>('shots')
   const [direction, setDirection] = useState<'over' | 'under'>('over')
@@ -401,15 +399,11 @@ export function ScoutAnalyzePanel({
                     Partidos <b>{totalHits} de {totalCount}</b> {direction === 'over' ? 'por encima' : 'por debajo'}
                   </span>
                   {!activeMarket.isBoolean && <span>Línea <b>{line}</b></span>}
-                  {mcMatch && mcMatch.probabilidad != null ? (
+                  {mcMatch && mcMatch.probabilidad != null && (
                     <span className="sp-mc-pill">
                       Monte Carlo: <b>{mcMatch.probabilidad.toFixed(1)}%</b>
                       {mcMatch.cuota != null && ` (@${mcMatch.cuota.toFixed(2)})`}
                     </span>
-                  ) : (
-                    <button type="button" className="sp-mc-trigger" onClick={onSimulateClick}>
-                      Calcular prob. Monte Carlo
-                    </button>
                   )}
                 </div>
               </div>
@@ -441,7 +435,7 @@ export function ScoutAnalyzePanel({
                       </div>
                       <div className="sp-bars-stage" style={{ gridTemplateColumns: `repeat(${homeEvaluated.length}, minmax(1.35rem, 1fr))` }}>
                         {!activeMarket.isBoolean && (
-                          <div className="sp-threshold-line" style={{ bottom: `calc(54px + ${(lineBottomPct / 100) * 140}px)` }} />
+                          <div className="sp-threshold-line" style={{ bottom: `calc(60px + ${(lineBottomPct / 100) * 220}px)` }} />
                         )}
                         {homeEvaluated.map((row, idx) => (
                           <BarColumn
@@ -476,7 +470,7 @@ export function ScoutAnalyzePanel({
                       </div>
                       <div className="sp-bars-stage" style={{ gridTemplateColumns: `repeat(${awayEvaluated.length}, minmax(1.35rem, 1fr))` }}>
                         {!activeMarket.isBoolean && (
-                          <div className="sp-threshold-line" style={{ bottom: `calc(54px + ${(lineBottomPct / 100) * 140}px)` }} />
+                          <div className="sp-threshold-line" style={{ bottom: `calc(60px + ${(lineBottomPct / 100) * 220}px)` }} />
                         )}
                         {awayEvaluated.map((row, idx) => (
                           <BarColumn
@@ -594,7 +588,7 @@ export function ScoutAnalyzePanel({
           <div className="sp-card sp-side-card">
             <div className="sp-side-head">
               <h3>Picks de este partido</h3>
-              <small>L10 + Simulación</small>
+              <small>Últimos 10 partidos</small>
             </div>
             {featuredInsights.length ? (
               <div className="sp-insights-list">
