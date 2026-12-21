@@ -358,6 +358,143 @@ export function parseScoutAnalysis(value: unknown): ScoutAnalysisData {
     },
   }
 }
+export interface LineupPlayerStats {
+  minutes: number
+  appearances: number
+  starts: number
+  sub_ins: number
+  goals: number
+  assists: number
+  xg: number
+  xa: number
+  shots: number
+  shots_on_target: number
+  fouls_committed: number
+  yellow_cards: number
+  red_cards: number
+  xg_per_90: number
+  xa_per_90: number
+  shots_per_90: number
+  sot_per_90: number
+  fouls_per_90: number
+  yellow_per_90: number
+  source: string
+  xg_is_pure: boolean
+}
+export interface LineupProfilePlayer {
+  id: string
+  nombre: string
+  short_name: string
+  team_id: string
+  team_name: string
+  team_logo: string
+  jersey: string
+  posicion: string
+  posicion_raw: string
+  headshot_url: string | null
+  es_titular: boolean
+  estado: string
+  motivo_baja: string
+  minutos_esperados: number | null
+  formation_place: number | null
+  line_index: number | null
+  slot_ratio: number | null
+  slot_index: number | null
+  stats: LineupPlayerStats
+}
+export interface LineupProfileTeam {
+  id: string
+  nombre: string
+  logo_url: string
+  formacion: string
+  titulares: LineupProfilePlayer[]
+  suplentes: LineupProfilePlayer[]
+  bajas: LineupProfilePlayer[]
+  plantilla: LineupProfilePlayer[]
+}
+export interface AnalyzeLineupData {
+  competition_name: string
+  alineacion_estado: LineupStatus
+  alineacion_fuente: string
+  barca_local: boolean
+  barca: LineupProfileTeam
+  rival: LineupProfileTeam
+  all_players: LineupProfilePlayer[]
+}
+export function parseAnalyzeLineup(value: unknown): AnalyzeLineupData {
+  const d = object(value)
+  const parseTeamProfile = (raw: unknown): LineupProfileTeam => {
+    const t = object(raw)
+    const parseP = (pv: unknown): LineupProfilePlayer => {
+      const p = object(pv)
+      const st = object(p.stats)
+      return {
+        id: id(p.id),
+        nombre: text(p.nombre),
+        short_name: text(p.short_name) || text(p.nombre),
+        team_id: text(p.team_id),
+        team_name: text(p.team_name),
+        team_logo: text(p.team_logo),
+        jersey: text(p.jersey),
+        posicion: text(p.posicion) || 'MID',
+        posicion_raw: text(p.posicion_raw),
+        headshot_url: text(p.headshot_url) || null,
+        es_titular: Boolean(p.es_titular),
+        estado: text(p.estado) || 'plantilla',
+        motivo_baja: text(p.motivo_baja),
+        minutos_esperados: number(p.minutos_esperados),
+        formation_place: number(p.formation_place),
+        line_index: number(p.line_index),
+        slot_ratio: number(p.slot_ratio),
+        slot_index: number(p.slot_index),
+        stats: {
+          minutes: number(st.minutes) ?? 0,
+          appearances: number(st.appearances) ?? 0,
+          starts: number(st.starts) ?? 0,
+          sub_ins: number(st.sub_ins) ?? 0,
+          goals: number(st.goals) ?? 0,
+          assists: number(st.assists) ?? 0,
+          xg: number(st.xg) ?? 0,
+          xa: number(st.xa) ?? 0,
+          shots: number(st.shots) ?? 0,
+          shots_on_target: number(st.shots_on_target) ?? 0,
+          fouls_committed: number(st.fouls_committed) ?? 0,
+          yellow_cards: number(st.yellow_cards) ?? 0,
+          red_cards: number(st.red_cards) ?? 0,
+          xg_per_90: number(st.xg_per_90) ?? 0,
+          xa_per_90: number(st.xa_per_90) ?? 0,
+          shots_per_90: number(st.shots_per_90) ?? 0,
+          sot_per_90: number(st.sot_per_90) ?? 0,
+          fouls_per_90: number(st.fouls_per_90) ?? 0,
+          yellow_per_90: number(st.yellow_per_90) ?? 0,
+          source: text(st.source) || 'sin_datos',
+          xg_is_pure: Boolean(st.xg_is_pure),
+        },
+      }
+    }
+    return {
+      id: id(t.id),
+      nombre: text(t.nombre),
+      logo_url: text(t.logo_url),
+      formacion: text(t.formacion),
+      titulares: array(t.titulares).map(parseP),
+      suplentes: array(t.suplentes).map(parseP),
+      bajas: array(t.bajas).map(parseP),
+      plantilla: array(t.plantilla).map(parseP),
+    }
+  }
+  const barca = parseTeamProfile(d.barca)
+  const rival = parseTeamProfile(d.rival)
+  return {
+    competition_name: text(d.competition_name) || 'LaLiga',
+    alineacion_estado: status(d.alineacion_estado),
+    alineacion_fuente: text(d.alineacion_fuente),
+    barca_local: Boolean(d.barca_local),
+    barca,
+    rival,
+    all_players: [...barca.plantilla, ...rival.plantilla],
+  }
+}
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
   const response = await fetch(`${base.replace(/\/+$/, '')}${path}`, {
     method: body === undefined ? 'GET' : 'POST',

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseMeta, parsePlayedMatchStats, parseSchedule, parseScoutAnalysis, parseSimulation, requestApi, type LineupStatus, type Meta, type Metric, type PlayedMatchStats, type Player, type ScheduleData, type ScheduleMatch, type ScoutAnalysisData, type Simulation, type Team } from './api'
+import { parseAnalyzeLineup, parseMeta, parsePlayedMatchStats, parseSchedule, parseScoutAnalysis, parseSimulation, requestApi, type AnalyzeLineupData, type LineupStatus, type Meta, type Metric, type PlayedMatchStats, type Player, type ScheduleData, type ScheduleMatch, type ScoutAnalysisData, type Simulation, type Team } from './api'
+import { AnalyzeLineupPanel } from './components/AnalyzeLineupPanel'
 import { RefereeModal } from './components/RefereeModal'
 import { ScoutAnalyzePanel, type SavedPick } from './components/ScoutAnalyzePanel'
 import { ScoutDuelPanel, ScoutStandingsPanel } from './components/ScoutDuelStandings'
@@ -35,7 +36,7 @@ const playerKey = (team: Team, player: Player) => `${team.id}:${player.id}`
 const markets = ['+0.5 Gol', '+1.5 Goles', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Faltas', '+0.5 Tarjeta']
 const gkMarkets = ['Portería a cero', '+1.5 Paradas', '+2.5 Paradas', '+3.5 Paradas', '+4.5 Paradas', '+0.5 Tarjeta']
 const simTabs = ['Goles y Partido', 'Córners', 'Tiros y Tarjetas', 'Faltas', 'Jugadores', 'Marcadores Exactos', 'Backtest']
-const analyzeTabs = ['Gráficas y Picks', 'Duelo', 'Clasificación', 'Partido jugado'] as const
+const analyzeTabs = ['Gráficas y Picks', 'Alineación', 'Duelo', 'Clasificación', 'Partido jugado'] as const
 type AnalyzeTab = typeof analyzeTabs[number]
 type Workspace = 'simular' | 'analizar' | 'picks'
 const SAVED_PICKS_KEY = 'barcapredict-saved-picks-v1'
@@ -263,6 +264,11 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [scoutData, setScoutData] = useState<ScoutAnalysisData | null>(null)
   const [scoutLoading, setScoutLoading] = useState(false)
+  const [analyzeLineup, setAnalyzeLineup] = useState<AnalyzeLineupData | null>(null)
+  const [analyzeLineupLoading, setAnalyzeLineupLoading] = useState(false)
+  const [analyzeLineupError, setAnalyzeLineupError] = useState('')
+  const [analyzeLineupReload, setAnalyzeLineupReload] = useState(0)
+  const lineupCacheRef = useRef<Record<string, AnalyzeLineupData>>({})
   const [savedPicks, setSavedPicks] = useState<SavedPick[]>(readSavedPicks)
   const [tab, setTab] = useState(simTabs[0])
   const [playersFilter, setPlayersFilter] = useState('Ambos')
@@ -334,6 +340,37 @@ export default function App() {
       .finally(() => { if (!cancelled) setScoutLoading(false) })
     return () => { cancelled = true }
   }, [base, meta, opponent, venue])
+  useEffect(() => {
+    if (workspace !== 'analizar' || analyzeTab !== 'Alineación' || !meta || !opponent) return
+    const key = `${opponent}::${venue}::${activeEventId || 'custom'}::${activeCompSlug}`
+    const cached = lineupCacheRef.current[key]
+    if (cached && analyzeLineupReload === 0) {
+      setAnalyzeLineup(cached)
+      setAnalyzeLineupError('')
+      return
+    }
+    let cancelled = false
+    setAnalyzeLineupLoading(true)
+    setAnalyzeLineupError('')
+    const qs = new URLSearchParams({
+      rival_id: opponent,
+      barca_local: String(venue === 'local'),
+      competition_slug: activeCompSlug || 'esp.1',
+    })
+    if (activeEventId) qs.set('event_id', activeEventId)
+    requestApi(base, `/api/lineup?${qs.toString()}`)
+      .then(parseAnalyzeLineup)
+      .then(res => {
+        if (cancelled) return
+        lineupCacheRef.current[key] = res
+        setAnalyzeLineup(res)
+      })
+      .catch(e => {
+        if (!cancelled) setAnalyzeLineupError(e instanceof Error ? e.message : 'No se pudo cargar la alineación.')
+      })
+      .finally(() => { if (!cancelled) setAnalyzeLineupLoading(false) })
+    return () => { cancelled = true }
+  }, [workspace, analyzeTab, meta, opponent, venue, activeEventId, activeCompSlug, base, analyzeLineupReload])
   useEffect(() => {
     if (schedDrawerOpen && nextMatchRowRef.current) {
       const id = setTimeout(() => {
@@ -922,6 +959,15 @@ export default function App() {
           simData={data}
           loading={scoutLoading}
           onSavePick={addSavedPick}
+        />
+      )}
+
+      {workspace === 'analizar' && analyzeTab === 'Alineación' && (
+        <AnalyzeLineupPanel
+          data={analyzeLineup}
+          loading={analyzeLineupLoading}
+          error={analyzeLineupError}
+          onRetry={() => setAnalyzeLineupReload(n => n + 1)}
         />
       )}
 

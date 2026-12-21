@@ -51,6 +51,8 @@ _FF_SLUG_ALIASES: dict[str, str] = {
     "las palmas": "las-palmas",
     "leganes": "leganes",
     "valladolid": "valladolid",
+    "real zaragoza": "zaragoza",
+    "sporting gijon": "sporting",
 }
 
 
@@ -230,48 +232,55 @@ class MediaResolver:
 
     def _fetch_fotmob_player_photo(self, client: httpx.Client, player_name: str, canon_team: str) -> str | None:
         """Resolve player headshot from FotMob search/suggest + images.fotmob.com CDN (LaLiga & UCL)."""
-        try:
-            r = client.get(
-                "https://www.fotmob.com/api/data/search/suggest",
-                params={"term": player_name},
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
-            if r.status_code != 200:
-                return None
-            groups = r.json()
-            if not isinstance(groups, list):
-                return None
-            team_low = canon_team.lower()
-            team_tokens = {t for t in _norm_person(canon_team).split() if len(t) >= 3}
-            candidates: list[dict[str, Any]] = []
-            for grp in groups:
-                for s in grp.get("suggestions", []) or []:
-                    if s.get("type") == "player" and s.get("id"):
-                        candidates.append(s)
+        queries = [player_name]
+        parts = [tok for tok in player_name.split() if tok]
+        if len(parts) >= 3:
+            queries.append(f"{parts[0]} {parts[1]}")
+            queries.append(f"{parts[0]} {parts[-1]}")
+        team_low = canon_team.lower()
+        team_tokens = {t for t in _norm_person(canon_team).split() if len(t) >= 3}
 
-            # Prefer exact team + name match first, then strict name match
-            ordered = sorted(
-                candidates,
-                key=lambda s: (
-                    0
-                    if (
-                        team_low in _norm_person(str(s.get("teamName", "")))
-                        or bool(team_tokens & set(_norm_person(str(s.get("teamName", ""))).split()))
-                        or (team_low == "barcelona" and "barca" in _norm_person(str(s.get("teamName", ""))))
-                    )
-                    else 1
-                ),
-            )
-            for s in ordered[:4]:
-                sname = str(s.get("name", ""))
-                if not match_player_name_strict(player_name, sname):
+        for query in queries:
+            try:
+                r = client.get(
+                    "https://www.fotmob.com/api/data/search/suggest",
+                    params={"term": query},
+                    headers=self._headers(),
+                    timeout=self.timeout,
+                )
+                if r.status_code != 200:
                     continue
-                url = f"https://images.fotmob.com/image_resources/playerimages/{s['id']}.png"
-                if self._is_valid_image_url(client, url):
-                    return url
-        except Exception:
-            pass
+                groups = r.json()
+                if not isinstance(groups, list):
+                    continue
+                candidates: list[dict[str, Any]] = []
+                for grp in groups:
+                    for s in grp.get("suggestions", []) or []:
+                        if s.get("type") == "player" and s.get("id"):
+                            candidates.append(s)
+
+                # Prefer exact team + name match first, then strict name match
+                ordered = sorted(
+                    candidates,
+                    key=lambda s: (
+                        0
+                        if (
+                            team_low in _norm_person(str(s.get("teamName", "")))
+                            or bool(team_tokens & set(_norm_person(str(s.get("teamName", ""))).split()))
+                            or (team_low == "barcelona" and "barca" in _norm_person(str(s.get("teamName", ""))))
+                        )
+                        else 1
+                    ),
+                )
+                for s in ordered[:5]:
+                    sname = str(s.get("name", ""))
+                    if not match_player_name_strict(player_name, sname):
+                        continue
+                    url = f"https://images.fotmob.com/image_resources/playerimages/{s['id']}.png"
+                    if self._is_valid_image_url(client, url):
+                        return url
+            except Exception:
+                continue
         return None
 
     def resolve_player_headshots(
@@ -279,6 +288,7 @@ class MediaResolver:
         players: list[dict[str, Any]],
         team_name: str = "Barcelona",
         max_workers: int = 6,
+        retry_missing: bool = False,
     ) -> dict[str, str | None]:
         """Resolve current-kit club photos for a team's players without Wikipedia or surname collisions."""
         canon_team = normalize_team_name(team_name)
@@ -290,7 +300,7 @@ class MediaResolver:
             if not name:
                 continue
             ckey = f"player_v2:{canon_team.lower()}:{name.lower()}"
-            if ckey in self._store:
+            if ckey in self._store and (self._store[ckey] or not retry_missing):
                 out[name] = self._store[ckey]
             else:
                 pending.append(p)

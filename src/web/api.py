@@ -719,6 +719,271 @@ def get_scout_analysis(
     )
 
 
+@app.get("/api/lineup")
+def get_match_lineup(
+    rival_id: str = Query(..., min_length=2),
+    barca_local: bool = Query(True),
+    event_id: str | None = Query(None),
+    competition_slug: str = Query("esp.1"),
+    forzar_actualizacion: bool = Query(False),
+) -> dict[str, Any]:
+    """Return confirmed/probable XIs, benches, injuries and season stats for both clubs without running Monte Carlo."""
+    from src.scrapers.match_context import MatchContextClient
+    from src.scrapers.media_resolver import MediaResolver
+
+    cache = CacheManager()
+    ps_client = PlayerStatsClient(cache=cache)
+    rival_name = rival_id
+
+    barca_squad, _ = ps_client.fetch_team_players(
+        "Barcelona",
+        temporada=config.DEFAULT_TEMPORADA,
+        force_refresh=forzar_actualizacion,
+    )
+    try:
+        rival_squad, _ = ps_client.fetch_team_players(
+            rival_name,
+            temporada=config.DEFAULT_TEMPORADA,
+            force_refresh=forzar_actualizacion,
+        )
+    except Exception:
+        rival_squad = []
+
+    builder = MatchContextClient(cache=cache, player_client=ps_client)
+    ctx = builder.fetch_match_context(
+        rival=rival_name,
+        barca_es_local=barca_local,
+        barca_squad=barca_squad,
+        rival_squad=rival_squad,
+        event_id=event_id,
+        competition_slug=competition_slug,
+        force_refresh=forzar_actualizacion,
+    )
+
+    b_lu = ctx.barca_lineup
+    r_lu = ctx.rival_lineup
+
+    resolver = MediaResolver(cache=cache)
+    barca_raw = [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p in barca_squad
+    ] + [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p, _ in (b_lu.starters or []) + (b_lu.subs or [])
+    ]
+    rival_raw = [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p in rival_squad
+    ] + [
+        {"name": p.name, "headshot_url": getattr(p, "headshot_url", None)}
+        for p, _ in (r_lu.starters or []) + (r_lu.subs or [])
+    ]
+    barca_headshots = resolver.resolve_player_headshots(barca_raw, team_name="Barcelona")
+    rival_headshots = resolver.resolve_player_headshots(rival_raw, team_name=rival_name)
+    barca_logo = resolver.resolve_team_logo("Barcelona", b_lu.logo_url) or ""
+    rival_logo = resolver.resolve_team_logo(rival_name, r_lu.logo_url) or ""
+
+    def _pack_profile(
+        player_obj: Any | None,
+        fallback_name: str,
+        team_id: str,
+        team_name: str,
+        team_logo: str,
+        headshots: dict[str, str | None],
+        all_names: list[str],
+        estado: str,
+        es_titular: bool,
+        slot_info: dict[str, Any] | None = None,
+        injury_reason: str = "",
+        expected_minutes: float | None = None,
+    ) -> dict[str, Any]:
+        slot = slot_info or {}
+        name = str(getattr(player_obj, "name", "") or fallback_name).strip()
+        sn = format_short_name(name, all_names)
+        hs = headshots.get(name) or getattr(player_obj, "headshot_url", "") or None
+        raw_pos = str(slot.get("pos") or slot.get("position") or getattr(player_obj, "position", "M") or "M")
+        pos = _normalize_pos(raw_pos)
+        jersey = str(slot.get("jersey") or getattr(player_obj, "jersey", "") or "")
+        pid = str(slot.get("athlete_id") or getattr(player_obj, "athlete_id", "") or name)
+
+        return {
+            "id": pid,
+            "nombre": name,
+            "short_name": sn,
+            "team_id": team_id,
+            "team_name": team_name,
+            "team_logo": team_logo,
+            "jersey": jersey,
+            "posicion": pos,
+            "posicion_raw": raw_pos,
+            "headshot_url": hs,
+            "es_titular": es_titular,
+            "estado": estado,
+            "motivo_baja": injury_reason,
+            "minutos_esperados": round(float(expected_minutes), 0) if expected_minutes is not None else None,
+            "formation_place": slot.get("formation_place"),
+            "line_index": slot.get("line_index"),
+            "slot_ratio": slot.get("slot_ratio"),
+            "slot_index": slot.get("slot_index"),
+            "stats": {
+                "minutes": round(float(getattr(player_obj, "minutes", 0.0) or 0.0), 0),
+                "appearances": int(getattr(player_obj, "appearances", 0) or 0),
+                "starts": int(getattr(player_obj, "starts", 0) or 0),
+                "sub_ins": int(getattr(player_obj, "sub_ins", 0) or 0),
+                "goals": round(float(getattr(player_obj, "goals", 0.0) or 0.0), 1),
+                "assists": round(float(getattr(player_obj, "assists", 0.0) or 0.0), 1),
+                "xg": round(float(getattr(player_obj, "xg", 0.0) or 0.0), 2),
+                "xa": round(float(getattr(player_obj, "xa", 0.0) or 0.0), 2),
+                "shots": round(float(getattr(player_obj, "shots", 0.0) or 0.0), 1),
+                "shots_on_target": round(float(getattr(player_obj, "shots_on_target", 0.0) or 0.0), 1),
+                "fouls_committed": round(float(getattr(player_obj, "fouls_committed", 0.0) or 0.0), 1),
+                "yellow_cards": round(float(getattr(player_obj, "yellow_cards", 0.0) or 0.0), 1),
+                "red_cards": round(float(getattr(player_obj, "red_cards", 0.0) or 0.0), 1),
+                "xg_per_90": round(float(getattr(player_obj, "xg_per_90", 0.0) or 0.0), 2),
+                "xa_per_90": round(float(getattr(player_obj, "xa_per_90", 0.0) or 0.0), 2),
+                "shots_per_90": round(float(getattr(player_obj, "shots_per_90", 0.0) or 0.0), 2),
+                "sot_per_90": round(float(getattr(player_obj, "sot_per_90", 0.0) or 0.0), 2),
+                "fouls_per_90": round(float(getattr(player_obj, "fouls_per_90", 0.0) or 0.0), 2),
+                "yellow_per_90": round(float(getattr(player_obj, "yellow_per_90", 0.0) or 0.0), 2),
+                "source": str(getattr(player_obj, "source", "sin_datos") if player_obj else "sin_datos"),
+                "xg_is_pure": bool(getattr(player_obj, "xg_is_pure", False) if player_obj else False),
+            },
+        }
+
+    def _build_team(
+        team_id: str,
+        team_name: str,
+        team_logo: str,
+        team_lu: Any,
+        squad: list[Any],
+        headshots: dict[str, str | None],
+    ) -> dict[str, Any]:
+        by_name = {p.name: p for p in squad}
+        by_norm = {_strip_accents_lower(p.name): p for p in squad}
+        slots = team_lu.tactical_slots or {}
+        slots_norm = {_strip_accents_lower(k): v for k, v in slots.items()}
+        all_names = [p.name for p, _ in (team_lu.starters or []) + (team_lu.subs or [])] + [p.name for p in squad]
+
+        def _find_stats(nm: str) -> Any | None:
+            return by_name.get(nm) or by_norm.get(_strip_accents_lower(nm))
+
+        def _find_slot(nm: str) -> dict[str, Any] | None:
+            return slots.get(nm) or slots_norm.get(_strip_accents_lower(nm))
+
+        tit_list = _sort_starters_gk_to_fwd([
+            _pack_profile(
+                p,
+                p.name,
+                team_id,
+                team_name,
+                team_logo,
+                headshots,
+                all_names,
+                estado="titular",
+                es_titular=True,
+                slot_info=_find_slot(p.name),
+                expected_minutes=mins,
+            )
+            for p, mins in (team_lu.starters or [])
+        ])
+        sup_list = [
+            _pack_profile(
+                p,
+                p.name,
+                team_id,
+                team_name,
+                team_logo,
+                headshots,
+                all_names,
+                estado="suplente",
+                es_titular=False,
+                slot_info=_find_slot(p.name),
+                expected_minutes=mins,
+            )
+            for p, mins in (team_lu.subs or [])
+        ]
+        used_norms = {_strip_accents_lower(p["nombre"]) for p in tit_list + sup_list}
+        bajas_profiles: list[dict[str, Any]] = []
+        for b in team_lu.bajas_detectadas or []:
+            bn = str(b.get("nombre") or b.get("name") or "").strip()
+            if not bn:
+                continue
+            bn_low = _strip_accents_lower(bn)
+            if bn_low in used_norms:
+                continue
+            used_norms.add(bn_low)
+            bajas_profiles.append(
+                _pack_profile(
+                    _find_stats(bn),
+                    bn,
+                    team_id,
+                    team_name,
+                    team_logo,
+                    headshots,
+                    all_names,
+                    estado=str(b.get("estado") or "lesionado"),
+                    es_titular=False,
+                    injury_reason=str(b.get("motivo") or "Baja"),
+                )
+            )
+        rest_profiles: list[dict[str, Any]] = []
+        for p in squad:
+            pn_low = _strip_accents_lower(p.name)
+            if pn_low in used_norms:
+                continue
+            used_norms.add(pn_low)
+            rest_profiles.append(
+                _pack_profile(
+                    p,
+                    p.name,
+                    team_id,
+                    team_name,
+                    team_logo,
+                    headshots,
+                    all_names,
+                    estado="plantilla",
+                    es_titular=False,
+                )
+            )
+        return {
+            "id": team_id,
+            "nombre": team_name,
+            "logo_url": team_logo,
+            "formacion": team_lu.formation or "",
+            "titulares": tit_list,
+            "suplentes": sup_list,
+            "bajas": bajas_profiles,
+            "plantilla": tit_list + sup_list + bajas_profiles + rest_profiles,
+        }
+
+    barca_team = _build_team(
+        "Barcelona",
+        "FC Barcelona",
+        barca_logo,
+        b_lu,
+        barca_squad,
+        barca_headshots,
+    )
+    rival_team = _build_team(
+        rival_name,
+        rival_name,
+        rival_logo,
+        r_lu,
+        rival_squad,
+        rival_headshots,
+    )
+
+    return {
+        "competition_name": str(ctx.competicion or "LaLiga"),
+        "alineacion_estado": str(ctx.alineacion_estado or "probable"),
+        "alineacion_fuente": str(ctx.alineacion_fuente or ""),
+        "barca_local": barca_local,
+        "barca": barca_team,
+        "rival": rival_team,
+        "all_players": barca_team["plantilla"] + rival_team["plantilla"],
+    }
+
+
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     cache = CacheManager()
