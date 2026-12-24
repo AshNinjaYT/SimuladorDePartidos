@@ -495,6 +495,58 @@ export function parseAnalyzeLineup(value: unknown): AnalyzeLineupData {
     all_players: [...barca.plantilla, ...rival.plantilla],
   }
 }
+export interface BookmakerOddsBlock {
+  label: string
+  status: 'connected' | 'missing_key' | 'not_found' | 'unsupported' | 'error'
+  reason: string
+  odds: Record<string, number>
+}
+export interface LiveOddsData {
+  status: 'connected' | 'missing_key' | 'not_found' | 'error'
+  provider: string
+  message: string
+  updated_at: string
+  home_team: string
+  away_team: string
+  winamax: BookmakerOddsBlock
+  pokerstars: BookmakerOddsBlock
+}
+export function parseLiveOdds(value: unknown): LiveOddsData {
+  const o = object(value)
+  const parseBlock = (raw: unknown, fallbackLabel: string): BookmakerOddsBlock => {
+    const b = object(raw)
+    const rawOdds = object(b.odds)
+    const odds: Record<string, number> = {}
+    for (const [k, v] of Object.entries(rawOdds)) {
+      const n = number(v)
+      if (n != null && n > 1) odds[k] = n
+    }
+    const st = text(b.status)
+    const validStatus = (['connected', 'missing_key', 'not_found', 'unsupported', 'error'] as const).includes(st as any)
+      ? (st as BookmakerOddsBlock['status'])
+      : 'error'
+    return {
+      label: text(b.label) || fallbackLabel,
+      status: validStatus,
+      reason: text(b.reason),
+      odds,
+    }
+  }
+  const st = text(o.status)
+  const validStatus = (['connected', 'missing_key', 'not_found', 'error'] as const).includes(st as any)
+    ? (st as LiveOddsData['status'])
+    : 'error'
+  return {
+    status: validStatus,
+    provider: text(o.provider),
+    message: text(o.message),
+    updated_at: text(o.updated_at),
+    home_team: text(o.home_team),
+    away_team: text(o.away_team),
+    winamax: parseBlock(o.winamax, 'Winamax'),
+    pokerstars: parseBlock(o.pokerstars, 'PokerStars'),
+  }
+}
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
   const response = await fetch(`${base.replace(/\/+$/, '')}${path}`, {
     method: body === undefined ? 'GET' : 'POST',

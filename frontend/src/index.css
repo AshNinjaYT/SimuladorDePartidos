@@ -715,3 +715,19 @@ html { background: var(--sp-bg); }
   .sp-profile-card { position: static; }
   .sp-lu-pitch { min-height: 620px; }
 }
+
+/* Live Bookmaker Odds Pills (Winamax & PokerStars) */
+.bookie-odds-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; width: 100%; margin-top: 8px; }
+.bookie-chip { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 5px 7px; border-radius: 7px; border: 1px solid #262930; background: #101216; color: #9CA3AF; font-size: 9.5px; line-height: 1; }
+.bookie-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookie-chip b { font-weight: 700; color: #D4D4D8; }
+.bookie-chip.is-live { border-color: rgba(196, 248, 42, 0.45); background: rgba(196, 248, 42, 0.08); color: #E4E4E7; cursor: pointer; }
+.bookie-chip.is-live b { color: #C4F82A; }
+.bookie-chip.is-live:hover { border-color: #C4F82A; background: rgba(196, 248, 42, 0.16); }
+.bookie-chip.is-off { opacity: 0.72; cursor: default; }
+.live-odds-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.live-odds-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px; border: 1px solid #2A2E37; background: #101216; font-size: 9.5px; color: #9CA3AF; }
+.live-odds-pill i { width: 6px; height: 6px; border-radius: 50%; background: #52525B; }
+.live-odds-pill.is-live { border-color: rgba(34, 197, 94, 0.45); color: #E4E4E7; }
+.live-odds-pill.is-live i { background: #22C55E; }
+.live-odds-refresh { height: 26px; padding: 0 9px; font-size: 10px; }

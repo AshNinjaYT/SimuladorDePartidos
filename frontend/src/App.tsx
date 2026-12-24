@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseAnalyzeLineup, parseMeta, parsePlayedMatchStats, parseSchedule, parseScoutAnalysis, parseSimulation, requestApi, type AnalyzeLineupData, type LineupStatus, type Meta, type Metric, type PlayedMatchStats, type Player, type ScheduleData, type ScheduleMatch, type ScoutAnalysisData, type Simulation, type Team } from './api'
+import { parseAnalyzeLineup, parseLiveOdds, parseMeta, parsePlayedMatchStats, parseSchedule, parseScoutAnalysis, parseSimulation, requestApi, type AnalyzeLineupData, type LineupStatus, type LiveOddsData, type Meta, type Metric, type PlayedMatchStats, type Player, type ScheduleData, type ScheduleMatch, type ScoutAnalysisData, type Simulation, type Team } from './api'
 import { AnalyzeLineupPanel } from './components/AnalyzeLineupPanel'
 import { RefereeModal } from './components/RefereeModal'
 import { ScoutAnalyzePanel, type SavedPick } from './components/ScoutAnalyzePanel'
@@ -98,8 +98,53 @@ function Ring({ value }: { value: number | null | undefined }) {
     <span>{fmt(value)}{value != null && <small>%</small>}</span>
   </div>
 }
-function MetricView({ metric, title, mini = false, children }: { metric?: Metric; title?: string; mini?: boolean; children?: React.ReactNode }) {
-  return <article className={mini ? 'mini-metric' : 'metric-card card'}>{children}<h3>{title || metric?.titulo}</h3><Ring value={metric?.probabilidad} /><p>Cuota @{fmt(metric?.cuota, 2)}{!mini && <> <b>·</b> Media {fmt(metric?.media, 2)}</>}</p></article>
+function lookupBookieOdd(oddsMap: Record<string, number> | undefined, titulo: string): number | null {
+  if (!oddsMap || !titulo) return null
+  if (oddsMap[titulo] != null) return oddsMap[titulo]
+  const low = titulo.toLowerCase()
+  for (const [k, v] of Object.entries(oddsMap)) {
+    if (k.toLowerCase() === low) return v
+  }
+  return null
+}
+function MetricView({ metric, title, mini = false, liveOdds = null, onPickOdd, children }: { metric?: Metric; title?: string; mini?: boolean; liveOdds?: LiveOddsData | null; onPickOdd?: (odd: number, prob: number | null | undefined, bookie: string) => void; children?: React.ReactNode }) {
+  const mTitle = metric?.titulo || title || ''
+  const wOdd = !mini ? lookupBookieOdd(liveOdds?.winamax.odds, mTitle) : null
+  const pOdd = !mini ? lookupBookieOdd(liveOdds?.pokerstars.odds, mTitle) : null
+  const wTip = wOdd != null ? `Winamax: @${wOdd.toFixed(2)} (clic para enviar a Calculadora EV)` : liveOdds?.winamax.reason || 'Requiere ODDS_API_KEY'
+  const pTip = pOdd != null ? `PokerStars: @${pOdd.toFixed(2)} (clic para enviar a Calculadora EV)` : liveOdds?.pokerstars.reason || 'No disponible en The Odds API'
+  return (
+    <article className={mini ? 'mini-metric' : 'metric-card card'}>
+      {children}
+      <h3>{title || metric?.titulo}</h3>
+      <Ring value={metric?.probabilidad} />
+      <p>Cuota @{fmt(metric?.cuota, 2)}{!mini && <> <b>·</b> Media {fmt(metric?.media, 2)}</>}</p>
+      {!mini && (
+        <div className="bookie-odds-row">
+          <button
+            type="button"
+            className={`bookie-chip ${wOdd != null ? 'is-live' : 'is-off'}`}
+            disabled={wOdd == null}
+            title={wTip}
+            onClick={() => wOdd != null && onPickOdd?.(wOdd, metric?.probabilidad, 'Winamax')}
+          >
+            <span>Winamax</span>
+            <b>{wOdd != null ? `@${wOdd.toFixed(2)}` : '@—'}</b>
+          </button>
+          <button
+            type="button"
+            className={`bookie-chip ${pOdd != null ? 'is-live' : 'is-off'}`}
+            disabled={pOdd == null}
+            title={pTip}
+            onClick={() => pOdd != null && onPickOdd?.(pOdd, metric?.probabilidad, 'PokerStars')}
+          >
+            <span>PokerStars</span>
+            <b>{pOdd != null ? `@${pOdd.toFixed(2)}` : '@—'}</b>
+          </button>
+        </div>
+      )}
+    </article>
+  )
 }
 function Empty({ title, text, icon = 'info' }: { title: string; text?: string; icon?: IconName }) {
   return <div className="empty-state"><Icon name={icon} size={23} /><strong>{title}</strong>{text && <p>{text}</p>}</div>
@@ -276,6 +321,9 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [odds, setOdds] = useState('')
   const [evProbability, setEvProbability] = useState('')
+  const [liveOdds, setLiveOdds] = useState<LiveOddsData | null>(null)
+  const [liveOddsLoading, setLiveOddsLoading] = useState(false)
+  const [liveOddsTick, setLiveOddsTick] = useState(0)
   const [playedEventId, setPlayedEventId] = useState<string>('')
   const [playedCompSlug, setPlayedCompSlug] = useState<string>('esp.1')
   const [playedStats, setPlayedStats] = useState<PlayedMatchStats | null>(null)
@@ -329,6 +377,28 @@ export default function App() {
       .finally(() => { if (!cancelled) setPlayedLoading(false) })
     return () => { cancelled = true }
   }, [workspace, analyzeTab, playedEventId, playedCompSlug, base])
+  useEffect(() => {
+    if (!meta || !opponent) return
+    let cancelled = false
+    setLiveOddsLoading(true)
+    const qs = new URLSearchParams({
+      rival_id: opponent,
+      barca_local: String(venue === 'local'),
+      competition_slug: activeCompSlug || 'esp.1',
+    })
+    if (liveOddsTick > 0) qs.set('forzar_actualizacion', 'true')
+    requestApi(base, `/api/odds?${qs.toString()}`)
+      .then(parseLiveOdds)
+      .then(res => { if (!cancelled) setLiveOdds(res) })
+      .catch(() => { if (!cancelled) setLiveOdds(null) })
+      .finally(() => { if (!cancelled) setLiveOddsLoading(false) })
+    return () => { cancelled = true }
+  }, [base, meta, opponent, venue, activeCompSlug, liveOddsTick])
+  useEffect(() => {
+    if (liveOdds?.status !== 'connected') return
+    const id = setInterval(() => setLiveOddsTick(t => t + 1), 60000)
+    return () => clearInterval(id)
+  }, [liveOdds?.status])
   useEffect(() => {
     if (!meta || !opponent) return
     let cancelled = false
@@ -1137,7 +1207,7 @@ export default function App() {
       {workspace === 'simular' && (
       <section className="statistics-section"><div className="statistics-heading"><div><span className="eyebrow">SIMULACIÓN MONTE CARLO</span><h2>Cada probabilidad, en perspectiva.</h2></div><div className="probability-legend"><span><i className="green" />≥ 70%</span><span><i className="amber" />45–69.9%</span><span><i className="red" />&lt; 45%</span></div></div><div className="tabs" role="tablist" aria-label="Categorías de estadísticas">{simTabs.map(t => <button key={t} role="tab" aria-selected={tab === t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</div>
         <div role="tabpanel" aria-label={tab}>
-          {tab === 'Jugadores' ? <><div className="players-filters"><label>Equipo<select value={playersFilter} onChange={e => setPlayersFilter(e.target.value)}>{['FC Barcelona', 'Rival', 'Ambos'].map(f => <option key={f}>{f}</option>)}</select></label><label>Mercado<select value={market} onChange={e => setMarket(e.target.value)}>{['+0.5 Gol', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Faltas', '+0.5 Tarjeta'].map(m => <option key={m}>{m}</option>)}</select></label></div>{marketPlayers.length ? <div className="metrics-grid">{marketPlayers.map(m => <MetricView key={playerKey(m.team, m.player)} title={m.player.nombre_corto} metric={m.player.mercados[market]}><button className="metric-player" onClick={() => setSelected(playerKey(m.team, m.player))} aria-label={`Ver detalle de ${m.player.nombre}`}><Portrait player={m.player} /><span>{m.team.nombre}</span></button></MetricView>)}</div> : <Empty title="Todavía no hay jugadores disponibles" text="Ejecuta una simulación para ver las probabilidades por jugador." />}</> : stats?.length ? <div className="metrics-grid">{stats.map((metric, i) => <MetricView key={`${metric.titulo}:${i}`} metric={metric} />)}</div> : <div className="statistics-empty card"><Empty title={data ? 'El servidor no ha enviado este mercado' : 'Las probabilidades llegan al simular'} text={data ? 'No se calcularán estadísticas que no estén en la respuesta.' : 'Pulsa Simular para calcular cuotas justas en Monte Carlo.'} icon="pitch" /></div>}
+          {tab === 'Jugadores' ? <><div className="players-filters"><label>Equipo<select value={playersFilter} onChange={e => setPlayersFilter(e.target.value)}>{['FC Barcelona', 'Rival', 'Ambos'].map(f => <option key={f}>{f}</option>)}</select></label><label>Mercado<select value={market} onChange={e => setMarket(e.target.value)}>{['+0.5 Gol', '+0.5 Asistencia', 'Gol o Asistencia', '+0.5 Tiros Puerta', '+1.5 Tiros', '+0.5 Faltas', '+0.5 Tarjeta'].map(m => <option key={m}>{m}</option>)}</select></label></div>{marketPlayers.length ? <div className="metrics-grid">{marketPlayers.map(m => <MetricView key={playerKey(m.team, m.player)} title={m.player.nombre_corto} metric={m.player.mercados[market]}><button className="metric-player" onClick={() => setSelected(playerKey(m.team, m.player))} aria-label={`Ver detalle de ${m.player.nombre}`}><Portrait player={m.player} /><span>{m.team.nombre}</span></button></MetricView>)}</div> : <Empty title="Todavía no hay jugadores disponibles" text="Ejecuta una simulación para ver las probabilidades por jugador." />}</> : stats?.length ? <div className="metrics-grid">{stats.map((metric, i) => <MetricView key={`${metric.titulo}:${i}`} metric={metric} liveOdds={liveOdds} onPickOdd={(odd, prob, bookie) => { setOdds(odd.toFixed(2)); if (prob != null) setEvProbability(prob.toFixed(1)); setWorkspace('picks'); setToast(`Cuota de ${bookie} (@${odd.toFixed(2)}) enviada a Calculadora EV`) }} />)}</div> : <div className="statistics-empty card"><Empty title={data ? 'El servidor no ha enviado este mercado' : 'Las probabilidades llegan al simular'} text={data ? 'No se calcularán estadísticas que no estén en la respuesta.' : 'Pulsa Simular para calcular cuotas justas en Monte Carlo.'} icon="pitch" /></div>}
         </div><div className="stats-footnote"><span><Icon name="info" size={13} />Datos del motor Monte Carlo. Una probabilidad no garantiza un resultado.</span><span><i className={data ? 'green' : ''} />{data ? 'Respuesta recibida' : 'Esperando simulación'}</span></div>
       </section>
       )}
@@ -1277,7 +1347,26 @@ export default function App() {
               <p className="sp-muted-note">Todavía no has guardado ningún pick desde "Arma tu pick" en Analizar.</p>
             )}
           </div>
-          <div className="ev-card card"><div><h3>Calculadora EV (¿Hay valor en la cuota?)</h3><p>Introduce una probabilidad y una cuota para calcular su valor esperado.</p></div><label>Probabilidad (%)<input type="number" min="0" max="100" step=".1" value={evProbability} onChange={e => setEvProbability(e.target.value)} placeholder="0–100" /></label><label>Cuota ofrecida<input type="number" min="1" step=".01" value={odds} onChange={e => setOdds(e.target.value)} placeholder="@0.00" /></label><div className={`ev-result ${ev != null && ev >= 0 ? 'positive' : ''}`}><span>Valor esperado</span><strong>{ev == null ? '—' : `${ev.toFixed(2)}%`}</strong><small>Por cada 100 € de referencia</small></div></div>
+          <div className="ev-card card">
+            <div>
+              <h3>Calculadora EV (¿Hay valor en la cuota?)</h3>
+              <p>Introduce una probabilidad y una cuota para calcular su valor esperado.</p>
+              <div className="live-odds-bar">
+                <span className={`live-odds-pill ${liveOdds?.winamax.status === 'connected' ? 'is-live' : ''}`} title={liveOdds?.winamax.reason || liveOdds?.message || ''}>
+                  <i /> Winamax: {liveOdds?.winamax.status === 'connected' ? `${Object.keys(liveOdds.winamax.odds).length} líneas` : liveOdds?.winamax.status === 'missing_key' ? 'Requiere ODDS_API_KEY' : 'Sin cuota'}
+                </span>
+                <span className="live-odds-pill" title={liveOdds?.pokerstars.reason || ''}>
+                  <i /> PokerStars: No soportado por API pública
+                </span>
+                <button type="button" className="button secondary live-odds-refresh" disabled={liveOddsLoading || !opponent} onClick={() => setLiveOddsTick(t => t + 1)}>
+                  <Icon name="refresh" size={12} />{liveOddsLoading ? 'Actualizando…' : 'Refrescar cuotas'}
+                </button>
+              </div>
+            </div>
+            <label>Probabilidad (%)<input type="number" min="0" max="100" step=".1" value={evProbability} onChange={e => setEvProbability(e.target.value)} placeholder="0–100" /></label>
+            <label>Cuota ofrecida<input type="number" min="1" step=".01" value={odds} onChange={e => setOdds(e.target.value)} placeholder="@0.00" /></label>
+            <div className={`ev-result ${ev != null && ev >= 0 ? 'positive' : ''}`}><span>Valor esperado</span><strong>{ev == null ? '—' : `${ev.toFixed(2)}%`}</strong><small>Por cada 100 € de referencia</small></div>
+          </div>
         </div>
       )}
     </main><footer className="site-footer"><span className="footer-brand">barça<span>predict</span></span><span>El fútbol es impredecible. Entenderlo, no tanto.</span><span>Analítica independiente</span></footer></div>

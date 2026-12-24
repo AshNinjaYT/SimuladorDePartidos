@@ -984,6 +984,26 @@ def get_match_lineup(
     }
 
 
+@app.get("/api/odds")
+def get_live_odds(
+    rival_id: str = Query(..., min_length=2),
+    barca_local: bool = Query(True),
+    competition_slug: str = Query("esp.1"),
+    forzar_actualizacion: bool = Query(False),
+) -> dict[str, Any]:
+    """Return live bookmaker odds (Winamax via The Odds API) and PokerStars availability status."""
+    from src.scrapers.odds_client import LiveOddsClient
+
+    cache = CacheManager()
+    client = LiveOddsClient(cache=cache)
+    return client.fetch_match_odds(
+        rival_id=rival_id,
+        barca_local=barca_local,
+        competition_slug=competition_slug,
+        force_refresh=forzar_actualizacion,
+    )
+
+
 @app.get("/api/meta")
 def get_meta() -> dict[str, Any]:
     cache = CacheManager()
