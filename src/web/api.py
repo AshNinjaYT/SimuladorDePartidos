@@ -800,7 +800,7 @@ def get_match_lineup(
         slot = slot_info or {}
         name = str(getattr(player_obj, "name", "") or fallback_name).strip()
         sn = format_short_name(name, all_names)
-        hs = headshots.get(name) or getattr(player_obj, "headshot_url", "") or None
+        hs = headshots[name] if name in headshots else (getattr(player_obj, "headshot_url", "") or None)
         raw_pos = str(slot.get("pos") or slot.get("position") or getattr(player_obj, "position", "M") or "M")
         pos = _normalize_pos(raw_pos)
         jersey = str(slot.get("jersey") or getattr(player_obj, "jersey", "") or "")

@@ -210,6 +210,16 @@ def _est_minutes(p: PlayerStats, is_starter: bool) -> float:
     return 22.0
 
 
+_INVALID_FF_NAMES = {"mas info", "más info", "info", "fuera", "casa", "duda", "lesionado", "sancionado", "ver mas", "ver más"}
+
+
+def _clean_ff_name(candidate: str) -> str:
+    txt = " ".join((candidate or "").strip().split())
+    if not txt or txt.lower() in _INVALID_FF_NAMES:
+        return ""
+    return txt
+
+
 def _build_lineup_from_positioned_nodes(
     nodes: list[dict[str, Any]],
     squad: list[PlayerStats],
@@ -384,11 +394,17 @@ class ProbableLineupClient:
             if parent_cls:
                 sib = al.select_one(f".{parent_cls[0]}.tipo_lista a.jugador")
                 if sib:
-                    name = sib.get_text(" ", strip=True)
+                    name = _clean_ff_name(sib.get_text(" ", strip=True))
             if not name:
-                img = n.select_one("img[alt]")
-                if img:
-                    name = img.get("alt", "").strip()
+                jersey_img = n.select_one("img[src*='camisetas'][alt]")
+                if jersey_img:
+                    name = _clean_ff_name(str(jersey_img.get("alt", "")))
+            if not name:
+                for img in n.select("img[alt]"):
+                    alt = _clean_ff_name(str(img.get("alt", "")))
+                    if alt:
+                        name = alt
+                        break
             if not name:
                 continue
             top_pct = float(m_t.group(1))

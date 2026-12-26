@@ -1321,7 +1321,7 @@ export default function App() {
           <div className="sp-card sp-saved-picks-card">
             <div className="sp-side-head">
               <h3>Mis picks guardados</h3>
-              <small>{savedPicks.length} picks</small>
+              <small>{savedPicks.length} {savedPicks.length === 1 ? 'pick' : 'picks'}</small>
             </div>
             {savedPicks.length ? (
               <div className="sp-saved-list">

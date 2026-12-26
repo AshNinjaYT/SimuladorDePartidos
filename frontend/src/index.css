@@ -464,7 +464,7 @@ html { background: var(--sp-bg); }
 .sp-bar-opp-crest .sp-crest-img, .sp-bar-opp-crest .sp-crest-fallback { width: 22px; height: 22px; font-size: 7px; }
 .sp-ha-dot { font-size: 8px; font-weight: 700; padding: 0 5px; border-radius: 3px; background: var(--sp-elevated); color: var(--sp-muted); }
 .sp-ha-dot.home { color: #86EFAC; }
-.sp-bar-date { font-size: 10px; color: var(--sp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sp-bar-date { font-size: 8.5px; letter-spacing: -0.25px; color: var(--sp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .sp-legend-row { display: flex; flex-wrap: wrap; gap: 14px; font-size: 10px; color: #D4D4D8; padding-top: 2px; }
 .sp-legend-row > span { display: inline-flex; align-items: center; gap: 6px; }
@@ -717,10 +717,10 @@ html { background: var(--sp-bg); }
 }
 
 /* Live Bookmaker Odds Pills (Winamax & PokerStars) */
-.bookie-odds-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; width: 100%; margin-top: 8px; }
-.bookie-chip { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 5px 7px; border-radius: 7px; border: 1px solid #262930; background: #101216; color: #9CA3AF; font-size: 9.5px; line-height: 1; }
-.bookie-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bookie-chip b { font-weight: 700; color: #D4D4D8; }
+.bookie-odds-row { display: grid; grid-template-columns: 1fr; gap: 5px; width: 100%; margin-top: 10px; }
+.bookie-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 7px; border: 1px solid #262930; background: #101216; color: #9CA3AF; font-size: 10px; line-height: 1.1; white-space: nowrap; }
+.bookie-chip span { white-space: nowrap; }
+.bookie-chip b { font-weight: 700; color: #D4D4D8; white-space: nowrap; }
 .bookie-chip.is-live { border-color: rgba(196, 248, 42, 0.45); background: rgba(196, 248, 42, 0.08); color: #E4E4E7; cursor: pointer; }
 .bookie-chip.is-live b { color: #C4F82A; }
 .bookie-chip.is-live:hover { border-color: #C4F82A; background: rgba(196, 248, 42, 0.16); }
