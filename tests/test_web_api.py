@@ -735,3 +735,95 @@ def test_api_xi_impact_changes_xg_and_win_prob() -> None:
     if gistau is not None:
         assert gistau["mercados"]["+0.5 Gol"]["probabilidad"] > 0.0
         assert gistau["mercados"]["+0.5 Tiros Puerta"]["probabilidad"] > 0.0
+
+
+def test_live_odds_client_caching_cooldown_and_credits_brake(tmp_path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+    from src.scrapers.cache_manager import CacheManager
+    from src.scrapers.odds_client import LiveOddsClient
+    import httpx
+
+    monkeypatch.setenv("ODDS_API_KEY", "test-key-123")
+    calls = {"count": 0}
+
+    class _FakeResponse:
+        status_code = 200
+        headers = {"x-requests-remaining": "486", "x-requests-used": "14"}
+
+        def json(self):
+            return [
+                {
+                    "home_team": "FC Barcelona",
+                    "away_team": "Espanyol",
+                    "bookmakers": [
+                        {
+                            "key": "winamax_fr",
+                            "last_update": "2026-12-26T21:00:00Z",
+                            "markets": [
+                                {
+                                    "key": "h2h",
+                                    "outcomes": [
+                                        {"name": "FC Barcelona", "price": 1.32},
+                                        {"name": "Draw", "price": 5.50},
+                                        {"name": "Espanyol", "price": 9.20},
+                                    ],
+                                },
+                                {
+                                    "key": "totals",
+                                    "outcomes": [
+                                        {"name": "Over", "point": 2.5, "price": 1.48},
+                                        {"name": "Under", "point": 2.5, "price": 2.65},
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ]
+
+    def _fake_get(url, params=None, timeout=8.0):
+        calls["count"] += 1
+        return _FakeResponse()
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    cache = CacheManager(cache_dir=tmp_path)
+    client = LiveOddsClient(cache=cache)
+
+    # 1. First call fetches from provider and records credit headers
+    r1 = client.fetch_match_odds("Espanyol", barca_local=True, competition_slug="esp.1")
+    assert calls["count"] == 1
+    assert r1["status"] == "connected"
+    assert r1["from_cache"] is False
+    assert r1["credits_remaining"] == 486
+    assert r1["credits_used"] == 14
+    assert r1["winamax"]["odds"]["1 (FC Barcelona)"] == 1.32
+    assert r1["winamax"]["odds"]["Más de 2.5 Goles"] == 1.48
+    assert r1["pokerstars"]["status"] == "unsupported"
+
+    # 2. Second call within TTL reuses cache (0 extra credits)
+    r2 = client.fetch_match_odds("Espanyol", barca_local=True, competition_slug="esp.1")
+    assert calls["count"] == 1
+    assert r2["from_cache"] is True
+    assert r2["credits_remaining"] == 486
+
+    # 3. Forced refresh within 2-minute cooldown reuses cache (prevents double-click spend)
+    r3 = client.fetch_match_odds("Espanyol", barca_local=True, competition_slug="esp.1", force_refresh=True)
+    assert calls["count"] == 1
+    assert r3["from_cache"] is True
+
+    # 4. Low-credits safety brake (< 20 remaining) blocks automatic refresh even when cache is expired
+    old_iso = (datetime.now(timezone.utc) - timedelta(hours=10)).isoformat()
+    cache.save_json(
+        "odds_v2_soccer_spain_la_liga",
+        {
+            "events": _FakeResponse().json(),
+            "fetched_at": old_iso,
+            "credits_remaining": 15,
+            "credits_used": 485,
+        },
+    )
+    r4 = client.fetch_match_odds("Espanyol", barca_local=True, competition_slug="esp.1", force_refresh=False)
+    assert calls["count"] == 1
+    assert r4["from_cache"] is True
+    assert r4["credits_remaining"] == 15
+

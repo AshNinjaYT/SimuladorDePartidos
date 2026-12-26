@@ -5,6 +5,16 @@ import { RefereeModal } from './components/RefereeModal'
 import { ScoutAnalyzePanel, type SavedPick } from './components/ScoutAnalyzePanel'
 import { ScoutDuelPanel, ScoutStandingsPanel } from './components/ScoutDuelStandings'
 
+function formatOddsAge(iso: string) {
+  if (!iso) return ''
+  try {
+    const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000))
+    if (mins < 1) return 'Act. ahora'
+    if (mins < 60) return `Act. hace ${mins} min`
+    const hrs = Math.floor(mins / 60)
+    return `Act. hace ${hrs} h`
+  } catch { return '' }
+}
 function formatMadridDate(iso: string) {
   if (!iso) return '—'
   try {
@@ -324,6 +334,7 @@ export default function App() {
   const [liveOdds, setLiveOdds] = useState<LiveOddsData | null>(null)
   const [liveOddsLoading, setLiveOddsLoading] = useState(false)
   const [liveOddsTick, setLiveOddsTick] = useState(0)
+  const forceOddsRefreshRef = useRef(false)
   const [playedEventId, setPlayedEventId] = useState<string>('')
   const [playedCompSlug, setPlayedCompSlug] = useState<string>('esp.1')
   const [playedStats, setPlayedStats] = useState<PlayedMatchStats | null>(null)
@@ -377,28 +388,27 @@ export default function App() {
       .finally(() => { if (!cancelled) setPlayedLoading(false) })
     return () => { cancelled = true }
   }, [workspace, analyzeTab, playedEventId, playedCompSlug, base])
+  const activeMatchDate = (schedule?.upcoming.find(m => m.event_id === activeEventId) || schedule?.played.find(m => m.event_id === activeEventId) || schedule?.next_match)?.date_iso || ''
   useEffect(() => {
     if (!meta || !opponent) return
     let cancelled = false
     setLiveOddsLoading(true)
+    const shouldForce = forceOddsRefreshRef.current
+    forceOddsRefreshRef.current = false
     const qs = new URLSearchParams({
       rival_id: opponent,
       barca_local: String(venue === 'local'),
       competition_slug: activeCompSlug || 'esp.1',
     })
-    if (liveOddsTick > 0) qs.set('forzar_actualizacion', 'true')
+    if (activeMatchDate) qs.set('match_date', activeMatchDate)
+    if (shouldForce) qs.set('forzar_actualizacion', 'true')
     requestApi(base, `/api/odds?${qs.toString()}`)
       .then(parseLiveOdds)
       .then(res => { if (!cancelled) setLiveOdds(res) })
       .catch(() => { if (!cancelled) setLiveOdds(null) })
       .finally(() => { if (!cancelled) setLiveOddsLoading(false) })
     return () => { cancelled = true }
-  }, [base, meta, opponent, venue, activeCompSlug, liveOddsTick])
-  useEffect(() => {
-    if (liveOdds?.status !== 'connected') return
-    const id = setInterval(() => setLiveOddsTick(t => t + 1), 60000)
-    return () => clearInterval(id)
-  }, [liveOdds?.status])
+  }, [base, meta, opponent, venue, activeCompSlug, activeMatchDate, liveOddsTick])
   useEffect(() => {
     if (!meta || !opponent) return
     let cancelled = false
@@ -1354,11 +1364,13 @@ export default function App() {
               <div className="live-odds-bar">
                 <span className={`live-odds-pill ${liveOdds?.winamax.status === 'connected' ? 'is-live' : ''}`} title={liveOdds?.winamax.reason || liveOdds?.message || ''}>
                   <i /> Winamax: {liveOdds?.winamax.status === 'connected' ? `${Object.keys(liveOdds.winamax.odds).length} líneas` : liveOdds?.winamax.status === 'missing_key' ? 'Requiere ODDS_API_KEY' : 'Sin cuota'}
+                  {liveOdds?.credits_remaining != null && <> · {liveOdds.credits_remaining} créd.</>}
+                  {liveOdds?.fetched_at && formatOddsAge(liveOdds.fetched_at) && <> · {formatOddsAge(liveOdds.fetched_at)}</>}
                 </span>
                 <span className="live-odds-pill" title={liveOdds?.pokerstars.reason || ''}>
                   <i /> PokerStars: No soportado por API pública
                 </span>
-                <button type="button" className="button secondary live-odds-refresh" disabled={liveOddsLoading || !opponent} onClick={() => setLiveOddsTick(t => t + 1)}>
+                <button type="button" className="button secondary live-odds-refresh" disabled={liveOddsLoading || !opponent} onClick={() => { forceOddsRefreshRef.current = true; setLiveOddsTick(t => t + 1) }}>
                   <Icon name="refresh" size={12} />{liveOddsLoading ? 'Actualizando…' : 'Refrescar cuotas'}
                 </button>
               </div>

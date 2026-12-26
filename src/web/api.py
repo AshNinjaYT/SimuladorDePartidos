@@ -990,6 +990,7 @@ def get_live_odds(
     barca_local: bool = Query(True),
     competition_slug: str = Query("esp.1"),
     forzar_actualizacion: bool = Query(False),
+    match_date: str | None = Query(None),
 ) -> dict[str, Any]:
     """Return live bookmaker odds (Winamax via The Odds API) and PokerStars availability status."""
     from src.scrapers.odds_client import LiveOddsClient
@@ -1001,6 +1002,7 @@ def get_live_odds(
         barca_local=barca_local,
         competition_slug=competition_slug,
         force_refresh=forzar_actualizacion,
+        match_date=match_date,
     )
 
 

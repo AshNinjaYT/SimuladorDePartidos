@@ -1,4 +1,12 @@
-"""Live bookmaker odds client (The Odds API for Winamax; transparent status for PokerStars)."""
+"""Live bookmaker odds client (The Odds API for Winamax; transparent status for PokerStars).
+
+Credit-saving design for the 500 credits/month free tier:
+- Shared league-level cache (`odds_v2_{sport_key}`) so switching rivals costs 0 extra credits.
+- Dynamic TTL: 6 hours when >24h from kickoff (or date unknown), 30 minutes on matchday.
+- 2-minute cooldown on manual refreshes to prevent accidental double clicks.
+- Low-credits safety brake: below 20 remaining credits, automatic fetches reuse stale cache.
+- Tracks `x-requests-remaining` and `x-requests-used` headers for transparent UI display.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +25,10 @@ from src.scrapers.football_data import normalize_team_name
 logger = logging.getLogger(__name__)
 
 THE_ODDS_API_BASE = "https://api.the-odds-api.com/v4"
-ODDS_CACHE_TTL_HOURS = 60.0 / 3600.0  # 60 seconds
+ODDS_DEFAULT_TTL_HOURS = 6.0
+ODDS_MATCHDAY_TTL_HOURS = 0.5  # 30 minutes
+ODDS_MANUAL_COOLDOWN_SECONDS = 120.0  # 2 minutes
+ODDS_LOW_CREDITS_BRAKE = 20
 
 _COMP_TO_SPORT_KEY: dict[str, str] = {
     "esp.1": "soccer_spain_la_liga",
@@ -46,6 +57,39 @@ def _read_odds_api_key() -> str:
         except Exception:
             pass
     return ""
+
+
+def _parse_int_header(headers: Any, key: str) -> int | None:
+    try:
+        raw = headers.get(key)
+        if raw is None or str(raw).strip() == "":
+            return None
+        return int(float(str(raw).strip()))
+    except Exception:
+        return None
+
+
+def _parse_iso_utc(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _compute_effective_ttl_hours(match_date: str | None, now_utc: datetime) -> float:
+    """Return 30m TTL on matchday ([-6h, +24h] around kickoff), else 6h."""
+    kickoff = _parse_iso_utc(match_date)
+    if kickoff is None:
+        return ODDS_DEFAULT_TTL_HOURS
+    hours_until = (kickoff - now_utc).total_seconds() / 3600.0
+    if -6.0 <= hours_until <= 24.0:
+        return ODDS_MATCHDAY_TTL_HOURS
+    return ODDS_DEFAULT_TTL_HOURS
 
 
 def _team_matches(api_name: str, target_name: str) -> bool:
@@ -117,9 +161,11 @@ class LiveOddsClient:
         barca_local: bool = True,
         competition_slug: str = "esp.1",
         force_refresh: bool = False,
+        match_date: str | None = None,
     ) -> dict[str, Any]:
         """Return live odds snapshot for Winamax and transparent status for PokerStars."""
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
         rival_canon = normalize_team_name(rival_id)
         home_team = "Barcelona" if barca_local else rival_canon
         away_team = rival_canon if barca_local else "Barcelona"
@@ -133,32 +179,78 @@ class LiveOddsClient:
             "odds": {},
         }
 
-        api_key = _read_odds_api_key()
-        if not api_key:
+        def _base_payload(
+            status: str,
+            provider: str,
+            message: str,
+            winamax: dict[str, Any],
+            *,
+            updated_at: str = now_iso,
+            credits_remaining: int | None = None,
+            credits_used: int | None = None,
+            from_cache: bool = False,
+            fetched_at: str = "",
+        ) -> dict[str, Any]:
             return {
-                "status": "missing_key",
-                "provider": "The Odds API",
-                "message": "Configura ODDS_API_KEY en el entorno o en .env para activar cuotas reales de Winamax.",
-                "updated_at": now_iso,
+                "status": status,
+                "provider": provider,
+                "message": message,
+                "updated_at": updated_at,
+                "fetched_at": fetched_at,
+                "from_cache": from_cache,
+                "credits_remaining": credits_remaining,
+                "credits_used": credits_used,
                 "home_team": home_label,
                 "away_team": away_label,
-                "winamax": {
+                "winamax": winamax,
+                "pokerstars": pokerstars_block,
+            }
+
+        api_key = _read_odds_api_key()
+        if not api_key:
+            return _base_payload(
+                "missing_key",
+                "The Odds API",
+                "Configura ODDS_API_KEY en el entorno o en .env para activar cuotas reales de Winamax.",
+                {
                     "label": "Winamax",
                     "status": "missing_key",
                     "reason": "Requiere ODDS_API_KEY.",
                     "odds": {},
                 },
-                "pokerstars": pokerstars_block,
-            }
+            )
 
         sport_key = _COMP_TO_SPORT_KEY.get((competition_slug or "").lower(), "soccer_spain_la_liga")
-        cache_key = f"odds_v1_{sport_key}"
-        events: list[dict[str, Any]] | None = None
+        cache_key = f"odds_v2_{sport_key}"
+        effective_ttl_hours = _compute_effective_ttl_hours(match_date, now_utc)
 
-        if not force_refresh:
-            cached = self.cache.load_json(cache_key, ttl_hours=ODDS_CACHE_TTL_HOURS, allow_stale=False)
-            if cached.is_hit and isinstance(cached.data, list):
-                events = cached.data
+        cached = self.cache.load_json(cache_key, ttl_hours=effective_ttl_hours, allow_stale=True)
+        env_data: dict[str, Any] | None = (
+            cached.data if cached.is_hit and isinstance(cached.data, dict) and isinstance(cached.data.get("events"), list) else None
+        )
+        cached_fetched_at = str(env_data.get("fetched_at") or "") if env_data else ""
+        cached_credits_rem: int | None = env_data.get("credits_remaining") if env_data else None
+        cached_credits_used: int | None = env_data.get("credits_used") if env_data else None
+        cached_dt = _parse_iso_utc(cached_fetched_at)
+        cache_age_seconds = (now_utc - cached_dt).total_seconds() if cached_dt is not None else float("inf")
+
+        events: list[dict[str, Any]] | None = None
+        from_cache = False
+        credits_remaining = cached_credits_rem
+        credits_used = cached_credits_used
+        fetched_at = cached_fetched_at
+
+        if env_data is not None:
+            if force_refresh and cache_age_seconds < ODDS_MANUAL_COOLDOWN_SECONDS:
+                events = env_data["events"]
+                from_cache = True
+            elif not force_refresh:
+                if cache_age_seconds <= effective_ttl_hours * 3600.0:
+                    events = env_data["events"]
+                    from_cache = True
+                elif cached_credits_rem is not None and cached_credits_rem < ODDS_LOW_CREDITS_BRAKE:
+                    events = env_data["events"]
+                    from_cache = True
 
         if events is None:
             url = f"{THE_ODDS_API_BASE}/sports/{sport_key}/odds"
@@ -172,41 +264,59 @@ class LiveOddsClient:
             try:
                 resp = httpx.get(url, params=params, timeout=self.timeout)
                 if resp.status_code != 200:
-                    return {
-                        "status": "error",
-                        "provider": "The Odds API",
-                        "message": f"The Odds API respondió HTTP {resp.status_code}.",
-                        "updated_at": now_iso,
-                        "home_team": home_label,
-                        "away_team": away_label,
-                        "winamax": {
+                    return _base_payload(
+                        "error",
+                        "The Odds API",
+                        f"The Odds API respondió HTTP {resp.status_code}.",
+                        {
                             "label": "Winamax",
                             "status": "error",
                             "reason": f"HTTP {resp.status_code} del proveedor.",
                             "odds": {},
                         },
-                        "pokerstars": pokerstars_block,
-                    }
+                        credits_remaining=credits_remaining,
+                        credits_used=credits_used,
+                        fetched_at=fetched_at,
+                    )
                 data = resp.json()
                 events = data if isinstance(data, list) else []
-                self.cache.save_json(cache_key, events)
+                hdr_rem = _parse_int_header(resp.headers, "x-requests-remaining")
+                hdr_used = _parse_int_header(resp.headers, "x-requests-used")
+                if hdr_rem is not None:
+                    credits_remaining = hdr_rem
+                if hdr_used is not None:
+                    credits_used = hdr_used
+                fetched_at = now_iso
+                from_cache = False
+                self.cache.save_json(
+                    cache_key,
+                    {
+                        "events": events,
+                        "fetched_at": fetched_at,
+                        "credits_remaining": credits_remaining,
+                        "credits_used": credits_used,
+                    },
+                )
             except Exception as exc:
                 logger.warning("Failed fetching live odds: %s", exc)
-                return {
-                    "status": "error",
-                    "provider": "The Odds API",
-                    "message": "Error de red al consultar The Odds API.",
-                    "updated_at": now_iso,
-                    "home_team": home_label,
-                    "away_team": away_label,
-                    "winamax": {
-                        "label": "Winamax",
-                        "status": "error",
-                        "reason": str(exc),
-                        "odds": {},
-                    },
-                    "pokerstars": pokerstars_block,
-                }
+                if env_data is not None:
+                    events = env_data["events"]
+                    from_cache = True
+                else:
+                    return _base_payload(
+                        "error",
+                        "The Odds API",
+                        "Error de red al consultar The Odds API.",
+                        {
+                            "label": "Winamax",
+                            "status": "error",
+                            "reason": str(exc),
+                            "odds": {},
+                        },
+                        credits_remaining=credits_remaining,
+                        credits_used=credits_used,
+                        fetched_at=fetched_at,
+                    )
 
         matched_event: dict[str, Any] | None = None
         for ev in events:
@@ -217,21 +327,21 @@ class LiveOddsClient:
                 break
 
         if not matched_event:
-            return {
-                "status": "not_found",
-                "provider": "The Odds API",
-                "message": f"No se encontró el partido {home_label} vs {away_label} en Winamax ahora mismo.",
-                "updated_at": now_iso,
-                "home_team": home_label,
-                "away_team": away_label,
-                "winamax": {
+            return _base_payload(
+                "not_found",
+                "The Odds API",
+                f"No se encontró el partido {home_label} vs {away_label} en Winamax ahora mismo.",
+                {
                     "label": "Winamax",
                     "status": "not_found",
                     "reason": "Partido aún sin cuotas publicadas en Winamax.",
                     "odds": {},
                 },
-                "pokerstars": pokerstars_block,
-            }
+                credits_remaining=credits_remaining,
+                credits_used=credits_used,
+                from_cache=from_cache,
+                fetched_at=fetched_at,
+            )
 
         bookmakers = matched_event.get("bookmakers") or []
         winamax_bm = next(
@@ -243,21 +353,21 @@ class LiveOddsClient:
         )
 
         if not winamax_bm:
-            return {
-                "status": "not_found",
-                "provider": "The Odds API",
-                "message": "Winamax no tiene cuotas activas para este partido en este momento.",
-                "updated_at": now_iso,
-                "home_team": home_label,
-                "away_team": away_label,
-                "winamax": {
+            return _base_payload(
+                "not_found",
+                "The Odds API",
+                "Winamax no tiene cuotas activas para este partido en este momento.",
+                {
                     "label": "Winamax",
                     "status": "not_found",
                     "reason": "Sin cuotas activas en Winamax.",
                     "odds": {},
                 },
-                "pokerstars": pokerstars_block,
-            }
+                credits_remaining=credits_remaining,
+                credits_used=credits_used,
+                from_cache=from_cache,
+                fetched_at=fetched_at,
+            )
 
         w_odds = _extract_bookmaker_markets(
             winamax_bm,
@@ -266,18 +376,19 @@ class LiveOddsClient:
             home_label,
             away_label,
         )
-        return {
-            "status": "connected",
-            "provider": f"The Odds API ({winamax_bm.get('key')})",
-            "message": "Cuotas reales de Winamax actualizadas.",
-            "updated_at": str(winamax_bm.get("last_update") or now_iso),
-            "home_team": home_label,
-            "away_team": away_label,
-            "winamax": {
+        return _base_payload(
+            "connected",
+            f"The Odds API ({winamax_bm.get('key')})",
+            "Cuotas reales de Winamax actualizadas." if not from_cache else "Cuotas de Winamax desde caché (ahorro de créditos).",
+            {
                 "label": "Winamax",
                 "status": "connected",
                 "reason": "",
                 "odds": w_odds,
             },
-            "pokerstars": pokerstars_block,
-        }
+            updated_at=str(winamax_bm.get("last_update") or fetched_at or now_iso),
+            credits_remaining=credits_remaining,
+            credits_used=credits_used,
+            from_cache=from_cache,
+            fetched_at=fetched_at,
+        )

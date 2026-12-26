@@ -506,6 +506,10 @@ export interface LiveOddsData {
   provider: string
   message: string
   updated_at: string
+  fetched_at: string
+  from_cache: boolean
+  credits_remaining: number | null
+  credits_used: number | null
   home_team: string
   away_team: string
   winamax: BookmakerOddsBlock
@@ -541,6 +545,10 @@ export function parseLiveOdds(value: unknown): LiveOddsData {
     provider: text(o.provider),
     message: text(o.message),
     updated_at: text(o.updated_at),
+    fetched_at: text(o.fetched_at),
+    from_cache: Boolean(o.from_cache),
+    credits_remaining: number(o.credits_remaining),
+    credits_used: number(o.credits_used),
     home_team: text(o.home_team),
     away_team: text(o.away_team),
     winamax: parseBlock(o.winamax, 'Winamax'),
