@@ -16,3 +16,5 @@ node_modules/
 frontend/node_modules/
 WebFigma/
 web figma/
+.env
+.env.*
