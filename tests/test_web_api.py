@@ -231,6 +231,12 @@ def test_api_scout_analysis() -> None:
     assert len(d["team_rankings"]["home"]["attack"]) >= 5
     sample_row = d["home_history"][0]
     assert "shots_for" in sample_row and "corners_for" in sample_row and "fouls_for" in sample_row
+    assert "safe_picks" in d and isinstance(d["safe_picks"], list)
+    assert "safe_picks_disclaimer" in d and d["safe_picks_disclaimer"]
+    for sp in d["safe_picks"]:
+        assert sp["hit_rate"] >= 70
+        assert sp["est_odds"] >= 1.15
+        assert sp["entity_type"] in ("match", "team")
 
 
 def test_injuries_exclusion_and_live_ttl(tmp_path: Path) -> None:

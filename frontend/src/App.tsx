@@ -695,10 +695,15 @@ export default function App() {
   const stats = tab === 'Backtest' ? data?.backtest : data?.estadisticas[tab]
   const ev = odds !== '' && evProbability !== '' && Number(odds) >= 1 && Number(evProbability) >= 0 && Number(evProbability) <= 100 ? Number(odds) * Number(evProbability) - 100 : null
   const addSavedPick = (pick: SavedPick) => {
-    const next = [pick, ...savedPicks].slice(0, 40)
+    const next = [{ ...pick, status: pick.status || 'pending' }, ...savedPicks].slice(0, 40)
     setSavedPicks(next)
     try { localStorage.setItem(SAVED_PICKS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
-    setToast(`Pick guardado: ${pick.marketLabel} (${pick.direction === 'over' ? 'Más de' : 'Menos de'} ${pick.line})`)
+    setToast(`Pick guardado: ${pick.selectionLabel || `${pick.marketLabel} (${pick.direction === 'over' ? 'Más de' : 'Menos de'} ${pick.line})`}`)
+  }
+  const updateSavedPickStatus = (id: string, status: 'pending' | 'won' | 'lost') => {
+    const next = savedPicks.map(p => (p.id === id ? { ...p, status } : p))
+    setSavedPicks(next)
+    try { localStorage.setItem(SAVED_PICKS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
   }
   const removeSavedPick = (id: string) => {
     const next = savedPicks.filter(p => p.id !== id)
@@ -1333,25 +1338,57 @@ export default function App() {
               <h3>Mis picks guardados</h3>
               <small>{savedPicks.length} {savedPicks.length === 1 ? 'pick' : 'picks'}</small>
             </div>
+            {savedPicks.length > 0 && (() => {
+              const won = savedPicks.filter(p => p.status === 'won').length
+              const lost = savedPicks.filter(p => p.status === 'lost').length
+              const pending = savedPicks.length - won - lost
+              const resolved = won + lost
+              const acc = resolved > 0 ? Math.round((won / resolved) * 100) : null
+              return (
+                <div className="sp-pick-summary">
+                  <span>Ganados <b className="txt-green">{won}</b></span>
+                  <span>Perdidos <b className="txt-red">{lost}</b></span>
+                  <span>Pendientes <b>{pending}</b></span>
+                  <span>Acierto <b className={acc == null ? '' : acc >= 60 ? 'txt-green' : 'txt-amber'}>{acc == null ? '—' : `${acc}%`}</b></span>
+                </div>
+              )
+            })()}
             {savedPicks.length ? (
               <div className="sp-saved-list">
-                {savedPicks.map(p => (
-                  <div key={p.id} className="sp-saved-row">
-                    <div className="sp-saved-info">
-                      <strong>{p.marketLabel} · {p.direction === 'over' ? 'Más de' : 'Menos de'} {p.line}</strong>
-                      <small>{p.matchTitle} · {p.createdAt}</small>
+                {savedPicks.map(p => {
+                  const curStatus = p.status || 'pending'
+                  return (
+                    <div key={p.id} className={`sp-saved-row is-${curStatus}`}>
+                      <div className="sp-saved-info">
+                        <strong>{p.selectionLabel || `${p.marketLabel} · ${p.direction === 'over' ? 'Más de' : 'Menos de'} ${p.line}`}</strong>
+                        <small>{p.matchTitle} · {p.createdAt}</small>
+                      </div>
+                      <div className="sp-saved-stats">
+                        {p.total > 0 && (
+                          <span className={p.hitRatePct >= 70 ? 'txt-green' : p.hitRatePct >= 45 ? 'txt-amber' : 'txt-red'}>
+                            Histórico {p.hitRatePct}% ({p.hits}/{p.total})
+                          </span>
+                        )}
+                        {p.mcProb != null && <span>MC {p.mcProb.toFixed(1)}% {p.mcOdds != null ? `(@${p.mcOdds.toFixed(2)})` : ''}</span>}
+                      </div>
+                      <div className="sp-pick-status-group" role="group" aria-label="Estado del pick">
+                        {([['pending', 'Pend.'], ['won', 'Ganado'], ['lost', 'Perdido']] as const).map(([st, lbl]) => (
+                          <button
+                            key={st}
+                            type="button"
+                            className={`sp-pick-st-btn st-${st} ${curStatus === st ? 'active' : ''}`}
+                            onClick={() => updateSavedPickStatus(p.id, st)}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <button type="button" className="sp-del-pick" onClick={() => removeSavedPick(p.id)} aria-label="Eliminar pick">
+                        <Icon name="close" size={13} />
+                      </button>
                     </div>
-                    <div className="sp-saved-stats">
-                      <span className={p.hitRatePct >= 70 ? 'txt-green' : p.hitRatePct >= 45 ? 'txt-amber' : 'txt-red'}>
-                        Histórico {p.hitRatePct}% ({p.hits}/{p.total})
-                      </span>
-                      {p.mcProb != null && <span>MC {p.mcProb.toFixed(1)}% {p.mcOdds != null ? `(@${p.mcOdds.toFixed(2)})` : ''}</span>}
-                    </div>
-                    <button type="button" className="sp-del-pick" onClick={() => removeSavedPick(p.id)} aria-label="Eliminar pick">
-                      <Icon name="close" size={13} />
-                    </button>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             ) : (
               <p className="sp-muted-note">Todavía no has guardado ningún pick desde "Arma tu pick" en Analizar.</p>

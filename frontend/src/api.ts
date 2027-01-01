@@ -166,6 +166,28 @@ export type TeamRankMetric = {
   rank: number
   total_teams: number
 }
+export interface SafePickItem {
+  id: string
+  entity_type: 'match' | 'team' | 'player'
+  entity_name: string
+  market_key: string
+  market_label: string
+  selection_label: string
+  direction: 'over' | 'under'
+  line: number
+  outcome?: string | null
+  scope: 'both' | 'home' | 'away'
+  hit_rate: number
+  hits: number
+  total: number
+  l5_rate: number
+  l10_rate: number
+  l20_rate: number
+  est_odds: number
+  confidence_tier: 'muy_alta' | 'alta'
+  mc_prob?: number | null
+  mc_odds?: number | null
+}
 export type ScoutAnalysisData = {
   home_team: string
   away_team: string
@@ -183,6 +205,8 @@ export type ScoutAnalysisData = {
     home: { attack: TeamRankMetric[]; defense: TeamRankMetric[] }
     away: { attack: TeamRankMetric[]; defense: TeamRankMetric[] }
   }
+  safe_picks: SafePickItem[]
+  safe_picks_disclaimer: string
 }
 type Obj = Record<string, unknown>
 function object(value: unknown): Obj {
@@ -356,6 +380,8 @@ export function parseScoutAnalysis(value: unknown): ScoutAnalysisData {
       home: parseSide(rk.home),
       away: parseSide(rk.away),
     },
+    safe_picks: array(s.safe_picks) as SafePickItem[],
+    safe_picks_disclaimer: text(s.safe_picks_disclaimer) || 'Líneas jugables en casas (Winamax/Bet365, cuota est. ≥1.15) con ≥70% de acierto real en L10/L20. Ninguna apuesta es 100% segura.',
   }
 }
 export interface LineupPlayerStats {
