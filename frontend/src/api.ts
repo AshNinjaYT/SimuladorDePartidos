@@ -581,6 +581,49 @@ export function parseLiveOdds(value: unknown): LiveOddsData {
     pokerstars: parseBlock(o.pokerstars, 'PokerStars'),
   }
 }
+export interface PlayerMatchLog {
+  event_id: string
+  date: string
+  date_iso: string
+  opponent: string
+  opponent_logo: string
+  competition: string
+  is_home: boolean
+  score: string
+  starter: boolean
+  goals: number
+  assists: number
+  goal_or_assist: number
+  shots: number
+  shots_on_target: number
+  fouls_committed: number
+  fouls_suffered: number
+  offsides: number
+  yellow_cards: number
+  red_cards: number
+  saves: number
+  goals_conceded: number
+  clean_sheet: number
+}
+export interface PlayerAnalysisData {
+  team_name: string
+  player_name: string
+  athlete_id: string
+  matches_scanned: number
+  matches_count: number
+  logs: PlayerMatchLog[]
+}
+export function parsePlayerAnalysis(value: unknown): PlayerAnalysisData {
+  const d = object(value)
+  return {
+    team_name: text(d.team_name),
+    player_name: text(d.player_name),
+    athlete_id: text(d.athlete_id),
+    matches_scanned: number(d.matches_scanned) ?? 0,
+    matches_count: number(d.matches_count) ?? 0,
+    logs: array(d.logs) as PlayerMatchLog[],
+  }
+}
 export async function requestApi(base: string, path: string, body?: unknown): Promise<unknown> {
   const response = await fetch(`${base.replace(/\/+$/, '')}${path}`, {
     method: body === undefined ? 'GET' : 'POST',

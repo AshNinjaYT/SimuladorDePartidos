@@ -1009,6 +1009,26 @@ def get_match_lineup(
     return payload
 
 
+@app.get("/api/player-analysis")
+def get_player_analysis(
+    team_id: str = Query(..., min_length=2),
+    player_name: str = Query(..., min_length=2),
+    athlete_id: str = Query(""),
+    competition_slug: str = Query("esp.1"),
+) -> dict[str, Any]:
+    """Return real match-by-match ESPN boxscore logs for an individual player."""
+    from src.analytics.player_analysis import get_player_match_analysis
+
+    cache = CacheManager()
+    return get_player_match_analysis(
+        team_name=team_id,
+        player_name=player_name,
+        athlete_id=athlete_id,
+        competition_slug=competition_slug,
+        cache=cache,
+    )
+
+
 @app.get("/api/odds")
 def get_live_odds(
     rival_id: str = Query(..., min_length=2),

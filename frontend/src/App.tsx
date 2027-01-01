@@ -1053,6 +1053,10 @@ export default function App() {
           loading={analyzeLineupLoading}
           error={analyzeLineupError}
           onRetry={() => setAnalyzeLineupReload(n => n + 1)}
+          apiBase={base}
+          competitionSlug={activeCompSlug || 'esp.1'}
+          simData={data}
+          onSavePick={addSavedPick}
         />
       )}
 

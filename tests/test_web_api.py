@@ -833,3 +833,63 @@ def test_live_odds_client_caching_cooldown_and_credits_brake(tmp_path, monkeypat
     assert r4["from_cache"] is True
     assert r4["credits_remaining"] == 15
 
+
+def test_api_player_analysis(tmp_path, monkeypatch) -> None:
+    from src.analytics import player_analysis as pa
+    from src.scrapers.cache_manager import CacheManager
+
+    fake_summary = {
+        "header": {
+            "competitions": [
+                {
+                    "date": "2026-12-19T20:00:00Z",
+                    "competitors": [
+                        {"homeAway": "home", "score": "3", "team": {"displayName": "FC Barcelona", "logo": "https://example.com/fcb.png"}},
+                        {"homeAway": "away", "score": "0", "team": {"displayName": "Real Sociedad", "logo": "https://example.com/rso.png"}},
+                    ],
+                }
+            ]
+        },
+        "rosters": [
+            {
+                "homeAway": "home",
+                "team": {"displayName": "FC Barcelona"},
+                "roster": [
+                    {
+                        "starter": True,
+                        "athlete": {"id": "999", "displayName": "Pedri"},
+                        "stats": [
+                            {"name": "appearances", "value": 1.0},
+                            {"name": "totalShots", "value": 3.0},
+                            {"name": "shotsOnTarget", "value": 1.0},
+                            {"name": "totalGoals", "value": 1.0},
+                            {"name": "goalAssists", "value": 1.0},
+                            {"name": "foulsCommitted", "value": 1.0},
+                            {"name": "foulsSuffered", "value": 2.0},
+                            {"name": "yellowCards", "value": 0.0},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    monkeypatch.setattr(
+        pa,
+        "_collect_completed_events",
+        lambda team_name, comp, cache, max_matches=15: [
+            {"event_id": "12345", "competition_slug": "esp.1", "competition_name": "LaLiga", "date_iso": "2026-12-19T20:00:00Z"}
+        ],
+    )
+    monkeypatch.setattr(pa, "_fetch_summary_cached", lambda cache, eid, slug, timeout=8.0: fake_summary)
+
+    res = pa.get_player_match_analysis("Barcelona", "Pedri", athlete_id="999", cache=CacheManager(cache_dir=tmp_path))
+    assert res["matches_count"] == 1
+    log = res["logs"][0]
+    assert log["opponent"] == "Real Sociedad"
+    assert log["shots"] == 3
+    assert log["shots_on_target"] == 1
+    assert log["goal_or_assist"] == 2
+    assert log["fouls_committed"] == 1
+
+

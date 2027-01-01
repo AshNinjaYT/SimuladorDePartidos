@@ -765,3 +765,31 @@ html { background: var(--sp-bg); }
 .sp-pick-st-btn.active { background: #262930; color: #FFFFFF; }
 .sp-pick-st-btn.st-won.active { background: rgba(34, 197, 94, 0.2); color: #4ADE80; }
 .sp-pick-st-btn.st-lost.active { background: rgba(239, 68, 68, 0.2); color: #F87171; }
+
+/* Individual Player Match-by-Match Analyzer inside Alineación */
+.sp-pa-box { gap: 10px; }
+.sp-pa-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sp-pa-mc { font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(196, 248, 42, 0.45); background: rgba(196, 248, 42, 0.1); color: var(--sp-lime); }
+.sp-pa-markets { padding-bottom: 6px; }
+.sp-pa-markets button { padding: 5px 9px; font-size: 10px; border-radius: 7px; }
+.sp-pa-controls, .sp-pa-subfilters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sp-pa-select { height: 28px; width: auto; padding: 0 22px 0 8px; border-radius: 7px; border: 1px solid var(--sp-border); background: #0E1013; color: #FFFFFF; font-size: 10px; }
+.sp-pa-chip { height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--sp-border); background: #0E1013; color: var(--sp-muted); font-size: 10px; font-weight: 600; }
+.sp-pa-chip.active { border-color: var(--sp-lime); background: rgba(196, 248, 42, 0.12); color: #FFFFFF; }
+.sp-pa-stats-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--sp-muted); padding: 7px 10px; border-radius: 8px; background: #0E1013; border: 1px solid var(--sp-border); }
+.sp-pa-stats-strip b { color: #FFFFFF; font-variant-numeric: tabular-nums; }
+.sp-pa-chart { position: relative; padding: 14px 8px 6px; border-radius: 10px; background: #0E1013; border: 1px solid var(--sp-border); overflow-x: auto; }
+.sp-pa-threshold { position: absolute; left: 8px; right: 8px; border-top: 1.5px dashed var(--sp-warning); pointer-events: none; z-index: 2; }
+.sp-pa-bars { display: grid; gap: 5px; align-items: end; }
+.sp-pa-col { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.sp-pa-track { height: 120px; width: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.sp-pa-val { font-size: 9.5px; font-weight: 700; color: #F4F4F5; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+.sp-pa-bar { width: 100%; max-width: 24px; border-radius: 4px 4px 2px 2px; transition: height 0.18s ease; }
+.sp-pa-bar.hit { background: var(--sp-success); }
+.sp-pa-bar.miss { background: var(--sp-danger); }
+.sp-pa-axis { height: 34px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.sp-pa-ha { font-size: 7.5px; font-weight: 700; padding: 0 4px; border-radius: 3px; background: var(--sp-elevated); color: var(--sp-muted); }
+.sp-pa-ha.home { color: #86EFAC; }
+.sp-pa-axis small { font-size: 8px; color: var(--sp-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sp-pa-empty { padding: 14px 10px; border-radius: 8px; background: #0E1013; border: 1px solid var(--sp-border); font-size: 10.5px; color: var(--sp-muted); text-align: center; }
+.sp-pa-save { height: 34px; font-size: 11px; }
