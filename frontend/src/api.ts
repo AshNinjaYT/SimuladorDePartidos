@@ -586,7 +586,7 @@ export async function requestApi(base: string, path: string, body?: unknown): Pr
     method: body === undefined ? 'GET' : 'POST',
     headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(body === undefined ? 15000 : 180000),
+    signal: AbortSignal.timeout(body === undefined ? (path.startsWith('/api/lineup') ? 45000 : 30000) : 180000),
   })
   if (!response.ok) throw new Error(`La API respondió HTTP ${response.status} en ${path}.`)
   if (!response.headers.get('content-type')?.includes('application/json')) throw new Error(`${path} no devuelve JSON. Comprueba la dirección del backend.`)

@@ -421,7 +421,7 @@ export default function App() {
     return () => { cancelled = true }
   }, [base, meta, opponent, venue])
   useEffect(() => {
-    if (workspace !== 'analizar' || analyzeTab !== 'Alineación' || !meta || !opponent) return
+    if (workspace !== 'analizar' || !meta || !opponent) return
     const key = `${opponent}::${venue}::${activeEventId || 'custom'}::${activeCompSlug}`
     const cached = lineupCacheRef.current[key]
     if (cached && analyzeLineupReload === 0) {
@@ -450,7 +450,7 @@ export default function App() {
       })
       .finally(() => { if (!cancelled) setAnalyzeLineupLoading(false) })
     return () => { cancelled = true }
-  }, [workspace, analyzeTab, meta, opponent, venue, activeEventId, activeCompSlug, base, analyzeLineupReload])
+  }, [workspace, meta, opponent, venue, activeEventId, activeCompSlug, base, analyzeLineupReload])
   useEffect(() => {
     if (schedDrawerOpen && nextMatchRowRef.current) {
       const id = setTimeout(() => {

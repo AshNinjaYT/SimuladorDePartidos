@@ -728,6 +728,7 @@ def get_match_lineup(
     forzar_actualizacion: bool = Query(False),
 ) -> dict[str, Any]:
     """Return confirmed/probable XIs, benches, injuries and season stats for both clubs without running Monte Carlo."""
+    from concurrent.futures import ThreadPoolExecutor
     from src.scrapers.match_context import MatchContextClient
     from src.scrapers.media_resolver import MediaResolver
 
@@ -735,19 +736,41 @@ def get_match_lineup(
     ps_client = PlayerStatsClient(cache=cache)
     rival_name = rival_id
 
-    barca_squad, _ = ps_client.fetch_team_players(
-        "Barcelona",
-        temporada=config.DEFAULT_TEMPORADA,
-        force_refresh=forzar_actualizacion,
-    )
-    try:
-        rival_squad, _ = ps_client.fetch_team_players(
-            rival_name,
+    rival_slug = _strip_accents_lower(rival_name).replace(" ", "_")
+    comp_slug = (competition_slug or "esp.1").lower().replace(".", "_")
+    loc_tag = "h" if barca_local else "a"
+    ev_tag = (event_id or "auto").strip()
+    lineup_cache_key = f"lineup_api_v1_{rival_slug}_{loc_tag}_{ev_tag}_{comp_slug}"
+
+    if not forzar_actualizacion:
+        cached_payload = cache.load_json(lineup_cache_key, ttl_hours=0.25, allow_stale=False)
+        if cached_payload.is_hit and isinstance(cached_payload.data, dict) and cached_payload.data.get("barca"):
+            return cached_payload.data
+
+    def _fetch_barca() -> list[Any]:
+        sq, _ = ps_client.fetch_team_players(
+            "Barcelona",
             temporada=config.DEFAULT_TEMPORADA,
             force_refresh=forzar_actualizacion,
         )
-    except Exception:
-        rival_squad = []
+        return sq
+
+    def _fetch_rival() -> list[Any]:
+        try:
+            sq, _ = ps_client.fetch_team_players(
+                rival_name,
+                temporada=config.DEFAULT_TEMPORADA,
+                force_refresh=forzar_actualizacion,
+            )
+            return sq
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_barca = pool.submit(_fetch_barca)
+        f_rival = pool.submit(_fetch_rival)
+        barca_squad = f_barca.result()
+        rival_squad = f_rival.result()
 
     builder = MatchContextClient(cache=cache, player_client=ps_client)
     ctx = builder.fetch_match_context(
@@ -973,7 +996,7 @@ def get_match_lineup(
         rival_headshots,
     )
 
-    return {
+    payload = {
         "competition_name": str(ctx.competicion or "LaLiga"),
         "alineacion_estado": str(ctx.alineacion_estado or "probable"),
         "alineacion_fuente": str(ctx.alineacion_fuente or ""),
@@ -982,6 +1005,8 @@ def get_match_lineup(
         "rival": rival_team,
         "all_players": barca_team["plantilla"] + rival_team["plantilla"],
     }
+    cache.save_json(lineup_cache_key, payload)
+    return payload
 
 
 @app.get("/api/odds")
